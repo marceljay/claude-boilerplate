@@ -65,11 +65,14 @@ each is a small markdown edit.
 ├── commands/          # Slash commands: /init /cleanup /plans /pr /review /socratic …
 ├── agents/            # Subagents: explore-via-sonnet (search), review-diff, implement-scoped, docs-updater
 ├── skills/            # Auto-invoked skills: project-state upkeep (update-status, log, status, release), TDD, systematic-debugging, writing-plans, brainstorming, using-superpowers
+├── templates/         # Opt-in project files /init copies on request: security/ (Trivy scan workflow, Renovate config)
 ├── scripts/           # usage-statusline.sh (status line), review_page.py (/review page), changelog_fold.py (folds changelog.d/ fragments), subagent_summary.py (tabulates the SubagentStop log)
 └── hooks/             # PreToolUse: block_destructive.py (rm -rf/force-push variants), socket_scan.py (installs via Socket; opt-in), bounded_reads.py (no bare cat of big files) · SessionStart: first-run-check.sh, status-staleness-check.sh, plan-staleness-check.sh · PreCompact: save-context.sh · SubagentStop: log_subagent.py
 .devcontainer/         # Sandboxed Docker env: Dockerfile, firewall script + allowed-domains.txt, shell shortcuts, agent-sandbox-ports, STACKS.md (see below)
 scripts/               # sync-harness.sh (install/refresh the harness in another repo; --install-shell installs agent-sandbox.zsh), agent-sandbox.zsh (run the container from the host without VS Code), new-project.sh (detach a copy), tests/
 changelog.d/           # One changelog fragment per change, written on branches; folded into CHANGELOG.md on the release branch
+renovate.json          # The boilerplate's own Renovate config (tracks the Dockerfile's pinned downloads); removed on detach
+.github/workflows/     # security-scan.yml: weekly Trivy scan of the dev container image (same file as the template); removed on detach
 .npmrc                 # Supply-chain hardening: no install scripts, exact pins (see STACKS.md §Supply-chain hardening — incl. pnpm/cargo/go equivalents)
 LICENSE                # MIT
 ```

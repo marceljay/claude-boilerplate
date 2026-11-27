@@ -25,7 +25,7 @@
 # a yes. (A fresh INSTALL asks once for the whole install of files that do
 # not exist yet; an existing file is still asked about one by one.)
 #   - MIRRORS the pure-harness dirs (.claude/{commands,skills,agents,hooks,
-#     scripts}) and files (.claude/README.md, .devcontainer/STACKS.md,
+#     scripts,templates}) and files (.claude/README.md, .devcontainer/STACKS.md,
 #     .devcontainer/init-firewall.sh — the firewall LOGIC; the domain list
 #     lives in allowed-domains.txt — and .devcontainer/claude-harness.zsh,
 #     the shell shortcuts). Each difference shows its diff and asks; the
@@ -625,7 +625,7 @@ DEVCONTAINER_BEFORE=$(devcontainer_fingerprint)
 #   - only in the target, path shipped here once  → retired upstream; ask
 # Without git history (no .git, or a shallow clone) every file that differs
 # counts as edited and every target-only file is asked about.
-MIRROR_DIRS=".claude/commands .claude/skills .claude/agents .claude/hooks .claude/scripts"
+MIRROR_DIRS=".claude/commands .claude/skills .claude/agents .claude/hooks .claude/scripts .claude/templates"
 
 HAVE_HISTORY=0
 if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 &&

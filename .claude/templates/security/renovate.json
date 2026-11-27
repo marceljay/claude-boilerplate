@@ -1,0 +1,33 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dependency update PRs for a project built on the claude-boilerplate harness. Source: .claude/templates/security/renovate.json; /init copies it to the repository root on request.",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": null,
+    "labels": ["security"]
+  },
+  "packageRules": [
+    {
+      "description": "The FROM line of the dev container image sits above the PROJECT LAYERS marker, which harness syncs replace. Base-image updates come from the boilerplate; agent-sandbox-rebuild pulls the latest image for the tag.",
+      "matchFileNames": [".devcontainer/Dockerfile"],
+      "matchManagers": ["dockerfile"],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions annotated with `# renovate: datasource=<ds> depName=<name>` on the line above an `ARG X_VERSION=` (Dockerfile project layers) or `X_VERSION:` (workflow env) line.",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/",
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+(?:ARG\\s+)?\\w+_VERSION\\s*[=:]\\s*\"?(?<currentValue>[^\\s\"]+)"
+      ],
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    }
+  ]
+}

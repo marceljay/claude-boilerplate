@@ -5,6 +5,9 @@
 # scaffold real ones for *your* project:
 #   - README.md   -> renamed to BOILERPLATE.md (keeps dev-container/firewall docs)
 #   - LICENSE     -> removed (add your project's own)
+#   - renovate.json, .github/workflows/security-scan.yml -> removed (the
+#                    boilerplate's own; /init offers the project versions
+#                    from .claude/templates/security/)
 #   - .claude/CUSTOM.md -> reset to the empty stub (the boilerplate's own
 #                    choices must not carry over; /init fills it)
 #   - CHANGELOG.md, _planning/STATUS.md, _planning/ -> reset to empty templates
@@ -38,6 +41,7 @@ done
 echo "This will detach the boilerplate in: $(pwd)"
 echo "  - rename README.md -> BOILERPLATE.md"
 echo "  - delete LICENSE (add your own afterwards)"
+echo "  - delete renovate.json and .github/workflows/security-scan.yml (/init offers project versions)"
 echo "  - reset CHANGELOG.md and _planning/STATUS.md to empty templates"
 [ "$KEEP_GIT" -eq 0 ] && echo "  - DELETE .git and re-init (boilerplate history is dropped; --keep-git retains it)"
 if [ "$YES" -ne 1 ]; then
@@ -50,6 +54,8 @@ TODAY="$(date +%F)"
 
 [ -f README.md ] && mv README.md BOILERPLATE.md
 [ -f LICENSE ] && rm LICENSE
+rm -f renovate.json .github/workflows/security-scan.yml
+rmdir .github/workflows .github 2>/dev/null || true
 cat > .claude/CUSTOM.md <<'EOF'
 # Project customizations
 

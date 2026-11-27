@@ -1,0 +1,88 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The boilerplate's own Renovate config. Projects get .claude/templates/security/renovate.json via /init instead: unlike this file, it leaves the harness part of the Dockerfile alone.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": null,
+    "labels": [
+      "security"
+    ]
+  },
+  "github-actions": {
+    "managerFilePatterns": [
+      "/^\\.claude/templates/security/.+\\.ya?ml$/"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "sha256-pinned downloads: the PR only bumps the version; the matching *_SHA256 ARGs must be recomputed in the same PR or the image build fails.",
+      "matchFileNames": [
+        ".devcontainer/Dockerfile"
+      ],
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "prBodyNotes": [
+        "**Update the sha256 ARGs next to this version** (`sha256sum` on the new release assets). The image build fails until they match."
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "git-delta .deb in the dev container image",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "ARG GIT_DELTA_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "dandavison/delta"
+    },
+    {
+      "customType": "regex",
+      "description": "Neovim release tarball in the dev container image",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "ARG NVIM_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "neovim/neovim",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "zsh-in-docker installer script in the dev container image",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "ARG ZSH_IN_DOCKER_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "deluan/zsh-in-docker",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Same annotation rule as the project template: `# renovate: datasource=<ds> depName=<name>` above a *_VERSION line (the Trivy pin in security-scan.yml).",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/",
+        "/^\\.github/workflows/.+\\.ya?ml$/",
+        "/^\\.claude/templates/security/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+(?:ARG\\s+)?\\w+_VERSION\\s*[=:]\\s*\"?(?<currentValue>[^\\s\"]+)"
+      ],
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    }
+  ]
+}

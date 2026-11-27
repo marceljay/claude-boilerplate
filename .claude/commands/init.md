@@ -334,6 +334,36 @@ the detach script (step 0: `rm -rf
    Background and the age-gate exemption: `.devcontainer/STACKS.md`
    §Active scanning (Socket).
 
+   Then **ask about dependency updates and CVE scanning** (skip if CUSTOM.md
+   already has a `- Security scanning:` line). The harness ships both as
+   templates in `.claude/templates/security/`; nothing runs until a copy sits
+   in the project. Both are GitHub-specific: with no GitHub remote, record
+   `off`, say why, and point at the templates for later. One multi-select
+   question:
+   - **Scan workflow (recommended)** — copy `security-scan.yml` to
+     `.github/workflows/`. Weekly, on GitHub's runners, no account or token:
+     Trivy (sha256-pinned binary) over the lockfiles and the built dev
+     container image; fixable HIGH/CRITICAL findings fail the run, and a failed
+     scheduled run emails the owner. Accepted findings go in `.trivyignore`.
+   - **Renovate** — copy `renovate.json` to the repository root. Opens update
+     PRs (7-day age gate, CVE fixes immediately) for lockfiles, GitHub Actions,
+     and `# renovate: datasource=… depName=…` annotations above `*_VERSION`
+     lines in the workflow and the Dockerfile's project layers. It leaves
+     the harness part of the Dockerfile alone; those pins come from the
+     boilerplate. The user must
+     install the Renovate GitHub App (<https://github.com/apps/renovate>) on
+     the repo themselves — it gives a third party (Mend) write access, so it
+     is their call, never done on their behalf. Without the app the file is
+     inert.
+   - **Neither** — record `off`.
+   In every case mention GitHub's **Dependabot alerts** (repo Settings → Code
+   security): free, no files, CVE notifications for lockfiles — a good
+   complement or a minimal alternative. Record the choice as
+   `- Security scanning: workflow | renovate | workflow, renovate | off` in
+   Harness settings. The copies belong to the project: later syncs update the
+   templates, never the copies, and Renovate keeps the Trivy pin in the
+   workflow current.
+
 3. Rename the dev container to this project (skip if `.boilerplate-dev` exists —
    see step 0). If `.devcontainer/devcontainer.json`
    still has `"name": "Claude Boilerplate Repo"` (the boilerplate default),

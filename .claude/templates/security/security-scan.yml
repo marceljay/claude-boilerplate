@@ -7,8 +7,11 @@
 # A failed run is the alert: GitHub emails the person who last edited the
 # `schedule` below when a scheduled run fails. Only HIGH/CRITICAL findings
 # that already have a fixed version fail the job; the full table goes to the
-# run's summary page. Accept a finding you can't fix yet by adding its ID
-# (one per line, `# reason` comment) to `.trivyignore` at the repository root.
+# run's summary page and the job log. Accept a finding you can't fix yet by
+# adding its ID (one per line, `# reason` comment; `exp:YYYY-MM-DD` after the
+# ID makes it expire) to `.trivyignore` at the repository root. Findings that
+# never apply to a dev container image are dropped by the image-scan policy
+# below; each rule there says why and when it ends.
 #
 # GitHub disables scheduled workflows in public repositories after 60 days
 # without commits; re-enable it on the Actions tab.
@@ -74,6 +77,33 @@ jobs:
           cat trivy-fs.txt
           exit "$rc"
 
+      # Rego policy for the image scan only. Rules here cover the shared
+      # harness Dockerfile, so they hold for every project using it.
+      - name: Write the image-scan ignore policy
+        run: |
+          cat > "$RUNNER_TEMP/ignore.rego" <<'EOF'
+          package trivy
+
+          import rego.v1
+
+          default ignore := false
+
+          # Kernel headers (pulled in by the compiler toolchain). Their CVEs
+          # are Linux kernel bugs; a container runs the host's kernel, not
+          # the Debian one these headers describe.
+          ignore if input.PkgName == "linux-libc-dev"
+
+          # tar 7.x bundled inside npm itself; the fix is tar 8, which no npm
+          # release ships yet and which the image cannot override. Stops
+          # applying once npm bundles tar 8, or on the date below.
+          ignore if {
+            input.PkgName == "tar"
+            startswith(input.PkgPath, "usr/local/lib/node_modules/npm/")
+            startswith(input.InstalledVersion, "7.")
+            time.now_ns() < time.parse_rfc3339_ns("2027-02-15T00:00:00Z")
+          }
+          EOF
+
       - name: Build the dev container image
         if: ${{ !cancelled() && hashFiles('.devcontainer/Dockerfile') != '' }}
         run: docker build --pull -t devcontainer-scan .devcontainer
@@ -83,7 +113,7 @@ jobs:
         run: |
           rc=0
           # shellcheck disable=SC2086
-          trivy image $TRIVY_ARGS --output trivy-image.txt devcontainer-scan || rc=$?
+          trivy image $TRIVY_ARGS --ignore-policy "$RUNNER_TEMP/ignore.rego" --output trivy-image.txt devcontainer-scan || rc=$?
           { echo "## Dev container image"; echo '```'; cat trivy-image.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           cat trivy-image.txt
           exit "$rc"

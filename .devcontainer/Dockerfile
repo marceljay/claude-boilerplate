@@ -17,7 +17,11 @@ RUN if [ -n "$TZ" ] && [ ! -f "/usr/share/zoneinfo/$TZ" ]; then \
 # Install basic development tools and iptables/ipset.
 # curl/wget/ca-certificates are added explicitly rather than relied on
 # implicitly from the base image.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# `apt-get upgrade` applies Debian's security fixes published after the base
+# image was built (bookworm only: no release jumps, nothing removed);
+# agent-sandbox-rebuild builds with --no-cache, so each rebuild re-runs it.
+RUN export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get upgrade -y \
+  && apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
   wget \

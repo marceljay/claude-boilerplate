@@ -25,4 +25,9 @@ marker) is excluded. It is tracked in the boilerplate's own repository and
 reaches projects through `sync-harness.sh`.
 
 **Accepting a finding:** add its ID to `.trivyignore` at the repository root,
-one per line with a `# reason` comment, and remove it once a fix ships.
+one per line with a `# reason` comment, and remove it once a fix ships
+(`CVE-… exp:YYYY-MM-DD` makes an entry expire on its own). The workflow
+already ignores two image findings that apply to every project on the
+harness Dockerfile: kernel headers (`linux-libc-dev`; a container runs the
+host's kernel) and npm's bundled tar 7.x until 2027-02-15; see its
+"Write the image-scan ignore policy" step.

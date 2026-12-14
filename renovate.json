@@ -30,6 +30,18 @@
       "prBodyNotes": [
         "**Update the sha256 ARGs next to this version** (`sha256sum` on the new release assets). The image build fails until they match."
       ]
+    },
+    {
+      "description": "Commit pins (Oh My Zsh, Powerlevel10k): no checksum to update, but read the upstream diff before merging; this code runs in every shell.",
+      "matchFileNames": [
+        ".devcontainer/Dockerfile"
+      ],
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "prBodyNotes": [
+        "**Review the upstream changes** between the old and new commit before merging: this code runs in every shell in the dev container."
+      ]
     }
   ],
   "customManagers": [
@@ -70,6 +82,32 @@
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "deluan/zsh-in-docker",
       "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Powerlevel10k commit pin in the dev container image (newest commit on master)",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "ARG POWERLEVEL10K_COMMIT=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "currentValueTemplate": "master",
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "https://github.com/romkatv/powerlevel10k"
+    },
+    {
+      "customType": "regex",
+      "description": "Oh My Zsh commit pin in the dev container image (newest commit on master)",
+      "managerFilePatterns": [
+        "/^\\.devcontainer/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "ARG OH_MY_ZSH_COMMIT=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "currentValueTemplate": "master",
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "https://github.com/ohmyzsh/ohmyzsh"
     },
     {
       "customType": "regex",

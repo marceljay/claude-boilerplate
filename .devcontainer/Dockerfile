@@ -141,11 +141,31 @@ ENV VISUAL=nano
 # under us, but the first recording was computed from a download, so confirm it
 # against the upstream release once if you haven't. Same recompute rule as
 # git-delta when bumping the version.
+#
+# Oh My Zsh and Powerlevel10k are pinned to commits. Left alone,
+# zsh-in-docker runs Oh My Zsh's install.sh from `master` unverified (curl
+# into sh) and clones Powerlevel10k's `master`, so every build would run
+# whatever those branches held that day. Cloning Oh My Zsh first makes
+# zsh-in-docker skip its installer; Powerlevel10k is reset to its pin right
+# after the clone, before anything sources it. Oh My Zsh's own updater is
+# off (the zstyle line): it would `git pull` master on a prompt every 13
+# days. Updates arrive as Renovate PRs that bump the commits below.
 ARG ZSH_IN_DOCKER_VERSION=1.2.0
 ARG ZSH_IN_DOCKER_SHA256=f74e5b08c295b6c3886654bb63c688e5ea16c58a4209435c4ddbab2c42fe9b41
-RUN wget -qO /tmp/zsh-in-docker.sh "https://github.com/deluan/zsh-in-docker/releases/download/v${ZSH_IN_DOCKER_VERSION}/zsh-in-docker.sh" && \
+ARG OH_MY_ZSH_COMMIT=2dee1cb94f5221de0bc13f4f3fa3680d58207f9e
+ARG POWERLEVEL10K_COMMIT=50a35cc8d9f1488d18fb8aea6cddcfc31189cc9f
+RUN pin_clone() { \
+    git init -q "$2" && \
+    git -C "$2" remote add origin "$1" && \
+    git -C "$2" fetch -q --depth 1 origin "$3" && \
+    git -C "$2" checkout -q --detach FETCH_HEAD && \
+    test "$(git -C "$2" rev-parse HEAD)" = "$3"; \
+  } && \
+  pin_clone https://github.com/ohmyzsh/ohmyzsh.git "$HOME/.oh-my-zsh" "$OH_MY_ZSH_COMMIT" && \
+  wget -qO /tmp/zsh-in-docker.sh "https://github.com/deluan/zsh-in-docker/releases/download/v${ZSH_IN_DOCKER_VERSION}/zsh-in-docker.sh" && \
   echo "$ZSH_IN_DOCKER_SHA256  /tmp/zsh-in-docker.sh" | sha256sum -c - && \
   sh /tmp/zsh-in-docker.sh \
+  -a "zstyle ':omz:update' mode disabled" \
   -p git \
   -p fzf \
   -a "source /usr/share/doc/fzf/examples/key-bindings.zsh" \
@@ -153,7 +173,11 @@ RUN wget -qO /tmp/zsh-in-docker.sh "https://github.com/deluan/zsh-in-docker/rele
   -a "export HISTFILE=/commandhistory/.zsh_history" \
   -a "setopt INC_APPEND_HISTORY SHARE_HISTORY" \
   -x && \
-  rm /tmp/zsh-in-docker.sh
+  rm /tmp/zsh-in-docker.sh && \
+  p10k="$HOME/.oh-my-zsh/custom/themes/powerlevel10k" && \
+  git -C "$p10k" fetch -q --depth 1 origin "$POWERLEVEL10K_COMMIT" && \
+  git -C "$p10k" checkout -q --detach FETCH_HEAD && \
+  test "$(git -C "$p10k" rev-parse HEAD)" = "$POWERLEVEL10K_COMMIT"
 
 # Appended AFTER zsh-in-docker's own block: its `-a` lines land before
 # oh-my-zsh is sourced and before its POWERLEVEL9K_* defaults, which would

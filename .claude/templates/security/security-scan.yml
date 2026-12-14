@@ -44,7 +44,7 @@ env:
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: "0.76.2"
   TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
-  TRIVY_ARGS: "--scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1"
+  TRIVY_ARGS: "--scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-version-check"
 
 jobs:
   scan:
@@ -71,6 +71,7 @@ jobs:
           # shellcheck disable=SC2086 # TRIVY_ARGS is a flag list
           trivy fs $TRIVY_ARGS --output trivy-fs.txt . || rc=$?
           { echo "## Lockfiles"; echo '```'; cat trivy-fs.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat trivy-fs.txt
           exit "$rc"
 
       - name: Build the dev container image
@@ -84,4 +85,5 @@ jobs:
           # shellcheck disable=SC2086
           trivy image $TRIVY_ARGS --output trivy-image.txt devcontainer-scan || rc=$?
           { echo "## Dev container image"; echo '```'; cat trivy-image.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat trivy-image.txt
           exit "$rc"

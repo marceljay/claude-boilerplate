@@ -72,6 +72,22 @@ for p in "$dir"/.git/rebase-merge "$dir"/.git/rebase-apply "$dir"/.git/sequencer
 done
 
 # 3. Sources ------------------------------------------------------------------
+# The firewall's domain allowlist, checked before VS Code builds the image
+# with the rule init-firewall.sh applies at container start, so a typo fails
+# here in seconds instead of after the whole build. Read only: nothing from
+# the project runs. Same pattern as init-firewall.sh and agent-sandbox.zsh
+# (_agent_sandbox_check_allowlist); change all three together.
+domains="$dir/.devcontainer/allowed-domains.txt"
+if [ -f "$domains" ]; then
+  bad=$(awk '/^#[ \t\r\v\f]*allow-host-network[ \t\r\v\f]*$/ { next }
+    { l = $0; sub(/#.*/, "", l); gsub(/[ \t\r\v\f]/, "", l)
+      if (l != "" && l !~ /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/)
+        printf "  line %d: %s\n", NR, l }' "$domains")
+  [ -z "$bad" ] || fail "$domains has lines the firewall rejects at container start
+$bad
+  Use bare hostnames only (no scheme, path, port or wildcard), then reopen."
+fi
+
 if [ ! -e "$cd_file" ]; then
   printf '.' > "$cd_file" || fail "cannot create $cd_file"
   printf '%s created %s placeholder (".") for the read-only mount\n' "$tag" "$cd_file"

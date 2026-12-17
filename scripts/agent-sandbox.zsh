@@ -1,7 +1,7 @@
 # agent-sandbox.zsh: run Claude Code in a per-project Docker container — plain Docker
 # from the host, no devcontainer CLI, no VS Code attach.
 #
-# AGENT_SANDBOX_VERSION=1.7.1
+# AGENT_SANDBOX_VERSION=1.7.2
 #
 # Source this from ~/.zshrc (`scripts/sync-harness.sh --install-shell` copies
 # it to ~/.config/zsh/agent-sandbox.zsh and prints the line). Keep the installed copy
@@ -386,11 +386,32 @@ _agent_sandbox_check_nested_repos() {
 _agent_sandbox_host_uid() { emulate -L zsh; [[ $(uname -s) == Linux ]] && id -u || print 1000 }
 _agent_sandbox_host_gid() { emulate -L zsh; [[ $(uname -s) == Linux ]] && id -g || print 1000 }
 
+# $1 = dir. Checks .devcontainer/allowed-domains.txt with the rule
+# init-firewall.sh applies at container start, so a typo stops a build before
+# it starts instead of failing the first start after it. Only reads the file
+# (the project's own scripts are not run on the host). Same pattern as
+# init-firewall.sh and initialize.sh; change all three together.
+_agent_sandbox_check_allowlist() {
+  emulate -L zsh
+  local f=$1/.devcontainer/allowed-domains.txt bad
+  [[ -f $f ]] || return 0
+  bad=$(awk '/^#[ \t\r\v\f]*allow-host-network[ \t\r\v\f]*$/ { next }
+    { l = $0; sub(/#.*/, "", l); gsub(/[ \t\r\v\f]/, "", l)
+      if (l != "" && l !~ /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/)
+        printf "  line %d: %s\n", NR, l }' "$f")
+  [[ -z $bad ]] && return 0
+  print -u2 -r -- "agent-sandbox: $f has lines the firewall rejects at container start:"
+  print -u2 -r -- "$bad"
+  print -u2 "agent-sandbox: use bare hostnames only (no scheme, path, port or wildcard); nothing was built"
+  return 1
+}
+
 # $1 = dir (may be empty), remaining args = extra `docker build` flags
 _agent_sandbox_build() {
   emulate -L zsh
   local dir=$(_agent_sandbox_dir "$1") name=$(_agent_sandbox_name "$1") hash uid gid
   shift
+  _agent_sandbox_check_allowlist "$dir" || return 1
   hash=$(_agent_sandbox_devcontainer_hash "$dir") || return 1
   uid=$(_agent_sandbox_host_uid) gid=$(_agent_sandbox_host_gid)
   local -a vargs
@@ -778,6 +799,7 @@ agent-sandbox-rebuild() {
   _agent_sandbox_check "$1" || return 1
   local dir=$(_agent_sandbox_dir "$1") name=$(_agent_sandbox_name "$1")
   print "agent-sandbox: rebuilding $name from $dir/.devcontainer — the image runs whatever is in there."
+  _agent_sandbox_check_allowlist "$dir" || return 1   # before any prompt
   if docker container inspect "$name" >/dev/null 2>&1; then
     _agent_sandbox_check_workspace "$dir" "$name" || return 1
   fi

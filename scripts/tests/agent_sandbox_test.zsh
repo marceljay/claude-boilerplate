@@ -416,6 +416,24 @@ assert_eq "same folder mounted → attaches" "tmux" "$(actions)"
 comma="$tmp/a,b"; mkdir -p "$comma/.devcontainer"; : > "$comma/.devcontainer/Dockerfile"
 _agent_sandbox_check "$comma" setup 2>/dev/null && bad "_agent_sandbox_check: comma in path → refused" || ok "_agent_sandbox_check: comma in path → refused"
 
+print "allowed-domains.txt check"
+print 'https://bad.example.com' > "$proj/.devcontainer/allowed-domains.txt"
+reset_state has_tmux
+run_agent agent-sandbox "$proj"
+assert_eq "bad allowlist, no image → refused before the build" "" "$(actions)"
+assert_eq "  exit 1" 1 $rc
+assert_has "  names the line" "$stderr" "line 1: https://bad.example.com"
+reset_state image container running iptables_drop has_tmux claude_running
+out=$(agent-sandbox-rebuild "$proj" </dev/null 2>&1); rc=$?
+assert_eq "bad allowlist → rebuild refused, nothing touched" "" "$(actions)"
+assert_eq "  exit 1" 1 $rc
+assert_not_has "  refused before any prompt" "$out" "[y/N]"
+printf '%s\n' 'good.example.com' '# allow-host-network' > "$proj/.devcontainer/allowed-domains.txt"
+reset_state has_tmux
+run_agent agent-sandbox "$proj"
+assert_eq "valid allowlist → normal build" "build run firewall tmux" "$(actions)"
+rm "$proj/.devcontainer/allowed-domains.txt"
+
 print "rebuild / recreate / stop / ports"
 
 ( cd "$proj" && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init )

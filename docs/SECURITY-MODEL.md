@@ -698,19 +698,27 @@ From safest to least safe:
 
 ### 4.12 Image build inputs
 
-- **Vector:** No agent action is needed: the image pulls `node:22-bookworm` by tag, Debian packages,
-  `npm@latest`, `@anthropic-ai/claude-code@latest`, and two sha256-pinned
-  downloads (git-delta, zsh-in-docker). A compromised upstream enters the image
-  at rebuild.
+- **Vector:** No agent action is needed: the image pulls `node:22-bookworm` by
+  tag, Debian packages (upgraded to the newest in the same release),
+  `npm@latest`, `@anthropic-ai/claude-code@latest`, three sha256-pinned
+  downloads (git-delta, Neovim, zsh-in-docker) and two commit-pinned git
+  repositories (Oh My Zsh, Powerlevel10k). A compromised upstream enters the
+  image at rebuild.
 
 - **Gain:** Code in the image runs as `node` (or root during build) inside the
   container; a compromised Claude Code binary would hold the OAuth token and
   act as the agent.
 
-- **Mitigation:** Two downloads are hash-pinned and fail the build on
-  mismatch. `agent-sandbox-rebuild` uses `--pull --no-cache` so the inputs are the
-  current upstream, not a stale layer. The build fails on `claude --version`
-  if the install is broken.
+- **Mitigation:** Three downloads are hash-pinned and fail the build on
+  mismatch. Oh My Zsh and Powerlevel10k are fetched at fixed commits and the
+  build checks the result; Oh My Zsh is cloned before zsh-in-docker runs, so
+  zsh-in-docker's unverified installer download (`install.sh` from
+  `master`, piped into `sh`) never happens, and Oh My Zsh's in-shell updater
+  is off. Renovate proposes pin bumps as reviewable PRs. A weekly Trivy scan
+  of the built image fails on fixable HIGH/CRITICAL CVEs
+  (README §3.11). `agent-sandbox-rebuild` uses `--pull --no-cache` so the
+  inputs are the current upstream, not a stale layer. The build fails on
+  `claude --version` if the install is broken.
 
 - **Residual:** The base image and Claude Code are not digest-pinned; `latest`
   is a trust-the-publisher decision made at each rebuild. The build itself
@@ -800,7 +808,7 @@ channels at the bottom.
 | DNS tunnelling via the resolver | open, narrowed to configured resolvers | same | 9 |
 | Package code runs in the container | inside the boundary | inside the boundary | 10 |
 | Extensions | none installed | four installed; list editable only from the host | 11 |
-| Image inputs pinned | two sha256 pins; base and Claude Code by tag | same | 12 |
+| Image inputs pinned | three sha256 pins, two commit pins; base and Claude Code by tag; weekly Trivy scan | same | 12 |
 | Credentials readable by the agent | OAuth token, `gh` token, local settings | same, plus host keychain via helper | 13 |
 | Host-side harness files | installed copy outside repos, symlinks refused | n/a | 14 |
 

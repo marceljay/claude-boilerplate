@@ -49,6 +49,7 @@ each is a small markdown edit.
   - [3.8 The firewall](#38-the-firewall)
   - [3.9 Shell shortcuts](#39-shell-shortcuts)
   - [3.10 Security model](#310-security-model)
+  - [3.11 Dependency updates and vulnerability scans](#311-dependency-updates-and-vulnerability-scans)
 - [4. Conventions](#4-conventions)
 - [5. License](#5-license)
 
@@ -311,10 +312,10 @@ Dotted lines exist only on the "Reopen in Container" path.
 
 | File                | Purpose                                                                                                                                                                                                        |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Dockerfile`        | Base image `node:22-bookworm` + dev tools (`git`, `gh`, `zsh`, `fzf`, `jq`, `delta`, `iptables`/`ipset`), downloads sha256-pinned. Installs Claude Code globally (autoupdater off — updates come with rebuilds) and runs as the non-root `node` user. Ends with a `# ==== PROJECT LAYERS ====` marker: your stack layers go below it and survive harness syncs. |
+| `Dockerfile`        | Base image `node:22-bookworm` + dev tools (`git`, `gh`, `zsh`, `fzf`, `jq`, `delta`, `iptables`/`ipset`), downloads sha256-pinned, Oh My Zsh and Powerlevel10k pinned to commits. Applies Debian's pending security updates at build (`apt-get upgrade`, same Debian release). Installs Claude Code globally (autoupdater off — updates come with rebuilds) and runs as the non-root `node` user. Ends with a `# ==== PROJECT LAYERS ====` marker: your stack layers go below it and survive harness syncs. |
 | `devcontainer.json` | Editor setup (ESLint, Prettier, GitLens, format-on-save), zsh as default shell, persistent zsh history + `~/.claude` config via named volumes, the `NET_ADMIN`/`NET_RAW` capabilities the firewall needs, the read-only mounts and host-side `initializeCommand` of the reopen path, and `CLAUDE_SHORTCUT_FLAGS` for the shell shortcuts. |
 | `init-firewall.sh`  | A **default-deny network firewall**, run on container start. Pure logic; the domains come from the file below.                                                                                                 |
-| `initialize.sh`     | Host-side step of VS Code's "Reopen in Container" (`initializeCommand`): refuses unless reopen is enabled on this host, refuses a redirected `.git/commondir`, creates the sources for the read-only mounts. Never runs git. |
+| `initialize.sh`     | Host-side step of VS Code's "Reopen in Container" (`initializeCommand`): refuses unless reopen is enabled on this host, refuses a redirected `.git/commondir`, rejects a malformed `allowed-domains.txt` before the build, creates the sources for the read-only mounts. Never runs git. |
 | `allowed-domains.txt` | The firewall allowlist, one domain per line. The per-project file: add your stack's hosts here.                                                                                                             |
 | `claude-harness.zsh` | Shell shortcuts (`cc`, `ccc`, `ccr`, `ccw`, `cc-help`) and history seeding; the prompt shows a timestamp per command.                                                                                         |
 | `agent-sandbox-ports`       | Container ports `scripts/agent-sandbox.zsh` publishes on the host (loopback only, ephemeral host port). Per-project; empty by default. Ignored by the VS Code path, which auto-forwards.                               |
@@ -399,7 +400,7 @@ flowchart TD
 | `agent-sandbox` | Builds the image if missing, creates the container if missing, starts it if stopped, applies the firewall if the OUTPUT policy isn't DROP, attaches to tmux. Idempotent; `Ctrl-b d` detaches, the session keeps running. |
 | `agent-sandbox --no-tmux` / `agent-sandbox-shell` | Same, but a plain zsh (closing the tab ends what runs in it). |
 | `agent-sandbox --setup` / `agent-sandbox-setup` | One-time container for `/init` and `scripts/new-project.sh`: no read-only mounts, permission prompts on. Plain `agent-sandbox` refuses to attach to it until you `agent-sandbox-rebuild`. |
-| `agent-sandbox-rebuild` | `docker build --pull --no-cache` (fresh base image, newest Claude Code), new container. When `.devcontainer` differs from what the current image was built from (uncommitted or committed), it lists the changes and asks first. Asks before removing a container in which Claude Code is still running. |
+| `agent-sandbox-rebuild` | `docker build --pull --no-cache` (fresh base image, newest Claude Code), new container. When `.devcontainer` differs from what the current image was built from (uncommitted or committed), it lists the changes and asks first. Asks before removing a container in which Claude Code is still running. Checks `allowed-domains.txt` before any of that. |
 | `agent-sandbox-recreate` | New container from the existing image — after changing `agent-sandbox-ports`, the shortcut flags, or `.git/config` on the host. Same review prompt as `agent-sandbox-rebuild`, and the same question when Claude Code is still running in it: removing the container ends that session (`claude --continue` resumes the conversation). |
 | `agent-sandbox --version` | The `agent-sandbox.zsh` version this shell loaded and the file it came from; says when that file has changed since (open a new shell) and when the `git init` guard is inactive (e.g. an alias named `git`). |
 | `agent-sandbox-stop` | Stops the container; sign-in, memory and history live in volumes and survive. |
@@ -690,6 +691,12 @@ the repo copy alone does nothing; this is deliberate, so the running
 container cannot widen its own egress. The script itself is harness logic
 and is mirrored by `sync-harness.sh`; only the domain file is per-project.
 
+A malformed line (a URL, a port, a wildcard) is caught before the image
+builds, not at the first start after it: `agent-sandbox`,
+`agent-sandbox-rebuild` and VS Code's reopen (`initialize.sh`) check the
+file with the firewall's own hostname rule and name each bad line. The
+check only reads the file; no project script runs on the host.
+
 Adding a language stack? Use the tested per-stack domain lists in
 [`.devcontainer/STACKS.md`](.devcontainer/STACKS.md). Package managers
 usually need an index host *and* a separate download host, and missing one
@@ -697,6 +704,11 @@ makes installs hang silently. If a tool mysteriously cannot reach the
 network, the firewall allowlist is the first place to look.
 
 ### 3.9 Shell shortcuts
+
+The shell is zsh with Oh My Zsh and the Powerlevel10k theme, both pinned to
+commits in the Dockerfile. Oh My Zsh's own update prompt is off: a new
+version arrives as a Renovate PR here, then reaches each project through
+`sync-harness.sh` and a rebuild ([3.11](#311-dependency-updates-and-vulnerability-scans)).
 
 Every prompt carries a timestamp on the right (the moment the previous
 command finished), handy for reading back a long session, and the prompt
@@ -770,6 +782,55 @@ these before trusting the sandbox:
   `npx`, `python`, `curl`, `gh`, `WebFetch`, and more), so prompts restrict
   little even when they are on. The firewall and the mounts do the real
   work.
+
+### 3.11 Dependency updates and vulnerability scans
+
+Two tools with different jobs. Renovate keeps pinned versions current;
+Trivy finds known vulnerabilities in what is installed, including what
+Renovate can't see (Debian packages) and versions that are current but
+still vulnerable.
+
+**Renovate** is a GitHub App (install it from
+[github.com/apps/renovate](https://github.com/apps/renovate); it gives Mend
+write access to the repository). It opens one PR per update and keeps a
+"Dependency Dashboard" issue listing all of them. New releases wait 7 days;
+security fixes don't. Here, [`renovate.json`](renovate.json) tracks the
+Dockerfile's sha256-pinned downloads (git-delta, Neovim, zsh-in-docker),
+the Oh My Zsh and Powerlevel10k commits, Trivy's version and the GitHub
+Actions.
+
+- A sha256-pinned download's PR bumps only the version. Update the matching
+  `*_SHA256` lines in the same PR; the build fails until they match.
+- A commit pin (Oh My Zsh, Powerlevel10k) has no checksum. Read the upstream
+  changes before merging: that code runs in every shell in the container.
+- To run Renovate again, tick the box at the bottom of the dashboard issue,
+  or use "Run Renovate scan" on developer.mend.io, which also has the logs.
+
+**Trivy** runs from
+[`.github/workflows/security-scan.yml`](.github/workflows/security-scan.yml).
+It scans the lockfiles and the built dev container image:
+
+- **When:** Mondays 05:23 UTC; by hand (Actions tab, "Security scan", Run
+  workflow); on PRs that touch `.devcontainer/`, a lockfile, the workflow
+  or `.trivyignore`.
+- **Fails on:** a HIGH or CRITICAL finding that has a published fix. GitHub
+  emails you when a scheduled run fails.
+- **Results:** the run's summary page and the job log.
+- **Accepting a finding:** add its ID to `.trivyignore` with a `# reason`
+  comment; `CVE-… exp:YYYY-MM-DD` makes the entry expire. The workflow
+  already ignores kernel-header CVEs (`linux-libc-dev`: a container runs
+  the host's kernel) and npm's bundled tar 7.x until 2027-02-15.
+
+**In your projects** neither runs by default. Both ship as templates in
+[`.claude/templates/security/`](.claude/templates/security/README.md), and
+`/init` asks whether to install them. An existing project gets the
+question the next time you run `/init` there, as long as its CUSTOM.md has
+no `Security scanning:` line yet. The project then owns
+its copies; syncs never change them. A project's Renovate config leaves the
+harness part of the Dockerfile (above `PROJECT LAYERS`) alone: those pins
+are updated here and arrive through `sync-harness.sh`. A project's Trivy
+scan still builds the whole image, so a finding in the harness part is
+fixed here and then synced.
 
 ## 4. Conventions
 

@@ -4,10 +4,11 @@ These load on every message — keep them lean: rules here, rationale in
 `.claude/README.md`. This file is synced from the boilerplate and holds no
 per-project choices. Those live in **`.claude/CUSTOM.md`** (imported below,
 never synced): the recorded lines (`Harness:`, `STATUS.md:`, `Commit
-policy:`, `Testing policy:`, `Commit session links:`, `Review page:`) and any
-deviation from a rule here. **Where CUSTOM.md contradicts this file, CUSTOM.md
-wins** — that is not a conflict to flag, it is the design. Read it and
-STATUS.md at session start.
+policy:`, `Testing policy:`, `Commit session links:`, `Review page:`,
+`Security scanning:`) and any deviation from a rule here. **Where
+CUSTOM.md contradicts this file, CUSTOM.md wins** — that is not a
+conflict to flag, it is the design. Read it and STATUS.md at session
+start.
 
 ## Runtime
 

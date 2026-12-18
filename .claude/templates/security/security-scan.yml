@@ -1,0 +1,119 @@
+# Weekly CVE scan of the repository's lockfiles and the dev container image.
+#
+# Source: .claude/templates/security/security-scan.yml in the harness; /init
+# copies it to .github/workflows/ when asked, after which the project owns
+# its copy (harness syncs never touch it). The boilerplate runs the same file.
+#
+# A failed run is the alert: GitHub emails the person who last edited the
+# `schedule` below when a scheduled run fails. Only HIGH/CRITICAL findings
+# that already have a fixed version fail the job; the full table goes to the
+# run's summary page and the job log. Accept a finding you can't fix yet by
+# adding its ID (one per line, `# reason` comment; `exp:YYYY-MM-DD` after the
+# ID makes it expire) to `.trivyignore` at the repository root. Findings that
+# never apply to a dev container image are dropped by the image-scan policy
+# below; each rule there says why and when it ends.
+#
+# GitHub disables scheduled workflows in public repositories after 60 days
+# without commits; re-enable it on the Actions tab.
+
+name: Security scan
+
+on:
+  schedule:
+    - cron: "23 5 * * 1" # Mondays 05:23 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".devcontainer/**"
+      - ".github/workflows/security-scan.yml"
+      - ".trivyignore"
+      - "**/package-lock.json"
+      - "**/pnpm-lock.yaml"
+      - "**/yarn.lock"
+      - "**/requirements*.txt"
+      - "**/poetry.lock"
+      - "**/uv.lock"
+      - "**/Cargo.lock"
+      - "**/go.sum"
+
+permissions:
+  contents: read
+
+env:
+  # Renovate bumps the version via the annotation below; the hash must be
+  # updated in the same PR (sha256 of trivy_<version>_Linux-64bit.tar.gz,
+  # listed in the release's trivy_<version>_checksums.txt). Until it is, the
+  # install step fails — on purpose.
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: "0.76.2"
+  TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+  TRIVY_ARGS: "--scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-version-check"
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Release binary, sha256-pinned — not aquasecurity/trivy-action, whose
+      # tags are mutable and so would run whatever they point at today.
+      - name: Install Trivy
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/trivy.tgz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Scan lockfiles
+        run: |
+          rc=0
+          # shellcheck disable=SC2086 # TRIVY_ARGS is a flag list
+          trivy fs $TRIVY_ARGS --output trivy-fs.txt . || rc=$?
+          { echo "## Lockfiles"; echo '```'; cat trivy-fs.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat trivy-fs.txt
+          exit "$rc"
+
+      # Rego policy for the image scan only. Rules here cover the shared
+      # harness Dockerfile, so they hold for every project using it.
+      - name: Write the image-scan ignore policy
+        run: |
+          cat > "$RUNNER_TEMP/ignore.rego" <<'EOF'
+          package trivy
+
+          import rego.v1
+
+          default ignore := false
+
+          # Kernel headers (pulled in by the compiler toolchain). Their CVEs
+          # are Linux kernel bugs; a container runs the host's kernel, not
+          # the Debian one these headers describe.
+          ignore if input.PkgName == "linux-libc-dev"
+
+          # tar 7.x bundled inside npm itself; the fix is tar 8, which no npm
+          # release ships yet and which the image cannot override. Stops
+          # applying once npm bundles tar 8, or on the date below.
+          ignore if {
+            input.PkgName == "tar"
+            startswith(input.PkgPath, "usr/local/lib/node_modules/npm/")
+            startswith(input.InstalledVersion, "7.")
+            time.now_ns() < time.parse_rfc3339_ns("2027-02-15T00:00:00Z")
+          }
+          EOF
+
+      - name: Build the dev container image
+        if: ${{ !cancelled() && hashFiles('.devcontainer/Dockerfile') != '' }}
+        run: docker build --pull -t devcontainer-scan .devcontainer
+
+      - name: Scan the dev container image
+        if: ${{ !cancelled() && hashFiles('.devcontainer/Dockerfile') != '' }}
+        run: |
+          rc=0
+          # shellcheck disable=SC2086
+          trivy image $TRIVY_ARGS --ignore-policy "$RUNNER_TEMP/ignore.rego" --output trivy-image.txt devcontainer-scan || rc=$?
+          { echo "## Dev container image"; echo '```'; cat trivy-image.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat trivy-image.txt
+          exit "$rc"

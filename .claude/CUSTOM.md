@@ -13,6 +13,7 @@ here contradicts `.claude/CLAUDE.md`, this file wins.
 - Commit session links: off
 - Review page: off
 - Changelog: fragments
+- Security scanning: workflow, renovate
 
 ## Deviations
 

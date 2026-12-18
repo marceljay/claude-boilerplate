@@ -140,7 +140,28 @@ AGENT_SANDBOX_ALLOW_VSCODE=1 run "$d"; rc=$?
 check "worktree rebase state exits 0" test "$rc" -eq 0
 check "worktree rebase state named" grep -q 'worktrees/t1/rebase-merge exists' <<<"$out"
 
-# 13. git was never executed, in any case above.
+# 13. allowed-domains.txt: a line the firewall would reject stops the
+# script before anything is created; a valid list passes.
+d=$(fresh_repo m); mkdir -p "$d/.devcontainer"
+printf '%s\n' 'api.example.com   # comment' '# allow-host-network' '' 'https://bad.example.com/x' 'ok-2.example.org' '*.wild.example.com' > "$d/.devcontainer/allowed-domains.txt"
+AGENT_SANDBOX_ALLOW_VSCODE=1 run "$d"; rc=$?
+check "bad allowlist exits 1" test "$rc" -eq 1
+check "bad allowlist names line 4" grep -q 'line 4: https://bad.example.com/x' <<<"$out"
+check "bad allowlist names line 6" grep -q 'line 6: \*.wild.example.com' <<<"$out"
+check "bad allowlist does not flag good lines" test "$(grep -c 'line [0-9]*:' <<<"$out")" -eq 2
+check "bad allowlist creates nothing" test ! -e "$d/.git/commondir" -a ! -e "$d/.vscode"
+printf '%s\n' 'api.example.com' '# allow-host-network' 'x-1.example.org # c' > "$d/.devcontainer/allowed-domains.txt"
+AGENT_SANDBOX_ALLOW_VSCODE=1 run "$d"; rc=$?
+check "valid allowlist exits 0" test "$rc" -eq 0
+
+# 14. The hostname pattern is identical in all three places that apply it.
+re() { grep -oE "\^\[A-Za-z0-9\]\(\[A-Za-z0-9-\]\*\[A-Za-z0-9\]\)\?\(\\\\\.[^ ]*\)\+\\$" "$1" | sort -u; }
+fw=$(re "$here/../../.devcontainer/init-firewall.sh")
+check "init-firewall.sh pattern found" test -n "$fw"
+check "initialize.sh pattern matches init-firewall.sh" test "$(re "$script")" = "$fw"
+check "agent-sandbox.zsh pattern matches init-firewall.sh" test "$(re "$here/../agent-sandbox.zsh")" = "$fw"
+
+# 15. git was never executed, in any case above.
 check "git never run" test ! -e "$tmp/GIT_WAS_RUN"
 
 echo "$pass passed, $fail failed"

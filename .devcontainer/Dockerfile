@@ -113,7 +113,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
 # git-delta above. No plugins and no config are installed: a plugin manager
 # fetches and runs unpinned code at startup. Bumping NVIM_VERSION means
 # recomputing both hashes (sha256sum on the release .tar.gz files).
-ARG NVIM_VERSION=0.12.6
+ARG NVIM_VERSION=0.13.0
 ARG NVIM_SHA256_ARM64=8f1f64a0bdb97247034038c3823c6cbad5bdf9ecd5751b85494b71c3ee04c815
 ARG NVIM_SHA256_AMD64=474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87
 RUN ARCH=$(dpkg --print-architecture) && \

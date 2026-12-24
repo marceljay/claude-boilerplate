@@ -56,6 +56,11 @@
 #   - INSTALL and REPLACE ask for the container name up front (default: the
 #     directory name, or the old name in REPLACE) and write it into the
 #     copied devcontainer.json, so /init has nothing left to rename.
+#   - SUGGESTS a fixed host port when the target's agent-sandbox-ports lists
+#     none: a random free block of ten, checked against existing containers
+#     (`agent-sandbox-ports --suggest` in agent-sandbox.zsh). Enter accepts
+#     in INSTALL and REPLACE, declines in a refresh. Listed ports are never
+#     touched.
 #   - Writes .claude/HARNESS_VERSION (`git describe` of this repo, e.g.
 #     v0.3.0-alpha-95-gab33011); the status line shows it.
 #   - Before syncing, lists the boilerplate commits since the version
@@ -1000,6 +1005,22 @@ for f in $COPY_IF_MISSING; do
   fi
 done
 
+# Offer a fixed host port while the target lists none. agent-sandbox.zsh has
+# the logic (it knows how to ask Docker) and the prompt; this only calls it.
+# $@ = extra options. Never fails the sync.
+suggest_ports() {
+  local f="$TARGET/.devcontainer/agent-sandbox-ports"
+  [ -f "$f" ] && [ -f "$AGENT_ZSH_SRC" ] || return 0
+  ! grep -qE '^[[:space:]]*[^#[:space:]]' "$f" || return 0
+  if ! command -v zsh >/dev/null 2>&1; then
+    say note "no zsh on PATH — no host port suggested; list ports in $f by hand"
+    return 0
+  fi
+  echo
+  zsh -f -c 'source "$1"; shift; agent-sandbox-ports --suggest "$@"' zsh "$AGENT_ZSH_SRC" "$@" "$TARGET" || true
+}
+[ "$ADOPT" = 1 ] || suggest_ports
+
 # --- 3. Ask-first files (commonly hold per-project edits) ------------------
 ASK_FILES=".devcontainer/allowed-domains.txt .devcontainer/devcontainer.json .claude/CLAUDE.md .claude/settings.json .npmrc .worktreeinclude"
 
@@ -1075,6 +1096,7 @@ if [ "$ADOPT" = 1 ]; then
     set_json_line_value "$TARGET/$DEVCONTAINER" name "$new_name"
     echo "named     $DEVCONTAINER \"$new_name\""
   fi
+  suggest_ports --default-yes
   echo
   echo "Harness installed. Next steps:"
   echo "  1. Open $TARGET in its dev container (VS Code: 'Reopen in Container')"

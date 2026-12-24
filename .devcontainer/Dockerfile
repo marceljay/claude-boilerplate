@@ -114,8 +114,8 @@ RUN ARCH=$(dpkg --print-architecture) && \
 # fetches and runs unpinned code at startup. Bumping NVIM_VERSION means
 # recomputing both hashes (sha256sum on the release .tar.gz files).
 ARG NVIM_VERSION=0.13.0
-ARG NVIM_SHA256_ARM64=8f1f64a0bdb97247034038c3823c6cbad5bdf9ecd5751b85494b71c3ee04c815
-ARG NVIM_SHA256_AMD64=474430d53e6264f6d6dd18db42d6dc9df3a1b56ca9e88a325bbf860e1a811d87
+ARG NVIM_SHA256_ARM64=2b7008f7f7dbf794b5d9e9a21422d629b4e46df98954b67eca1e0700c21f98b8
+ARG NVIM_SHA256_AMD64=c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0
 RUN ARCH=$(dpkg --print-architecture) && \
   case "$ARCH" in \
     arm64) NVIM_ARCH=arm64;  NVIM_SHA256="$NVIM_SHA256_ARM64" ;; \

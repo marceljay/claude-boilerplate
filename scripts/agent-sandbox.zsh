@@ -1,7 +1,7 @@
 # agent-sandbox.zsh: run Claude Code in a per-project Docker container — plain Docker
 # from the host, no devcontainer CLI, no VS Code attach.
 #
-# AGENT_SANDBOX_VERSION=1.8.0
+# AGENT_SANDBOX_VERSION=1.8.1
 #
 # Source this from ~/.zshrc (`scripts/sync-harness.sh --install-shell` copies
 # it to ~/.config/zsh/agent-sandbox.zsh and prints the line). Keep the installed copy
@@ -714,6 +714,56 @@ _agent_sandbox_changed_since_build() {
   [[ $built != $now ]]
 }
 
+# Reads `diff -u` output (one or more files) and prints it easy to scan: a
+# header per file with its +/- counts, line numbers, a solid green/red marker
+# in front of each changed line, unchanged lines dimmed. Colour only when
+# stderr is a terminal and NO_COLOR is unset. $1 = path prefix to drop from
+# file names. Control characters show as "?": the content under review may be
+# the agent's, and escape sequences could hide a line from the reviewer.
+# The awk program is the same as in sync-harness.sh's show_diff.
+_agent_sandbox_render_diff() {
+  emulate -L zsh
+  local b d c g r v o
+  if [[ -t 2 && -z $NO_COLOR && ${TERM:-dumb} != dumb ]]; then
+    b=$'\e[1m' d=$'\e[2m' c=$'\e[36m' g=$'\e[32m' r=$'\e[31m' v=$'\e[7m' o=$'\e[0m'
+  fi
+  LC_ALL=C tr '\000-\010\013-\037\177' '?' | DIFF_NAMES=1 DIFF_STRIP=$1 awk -v b="$b" -v d="$d" -v c="$c" -v g="$g" -v r="$r" -v v="$v" -v o="$o" '
+    function flush() {
+      if (name != "" && ENVIRON["DIFF_NAMES"] != "") {
+        printf "\n%s━━━ %s%s  %s+%d%s %s-%d%s%s\n", b, name, o, g, add, o, r, del, o, what
+      }
+      printf "%s", buf; buf = name = what = ""; add = del = 0
+    }
+    function row(num, mark, c, t) {
+      buf = buf sprintf("%s%5d%s %s %s %s %s%s%s\n", d, num, o, (c == "" ? "" : c v), mark, o, (c == "" ? d : c), t, o)
+    }
+    oldn > 0 || newn > 0 {
+      m = substr($0, 1, 1); t = substr($0, 2)
+      if (m == "+") { newn--; add++; row(nl++, "+", g, t) }
+      else if (m == "-") { oldn--; del++; row(ol++, "-", r, t) }
+      else if (m != "\\") { oldn--; newn--; ol++; row(nl++, " ", "", t) }
+      next
+    }
+    /^\\/ { buf = buf "          " d "(no newline at end of file)" o "\n"; next }
+    /^diff / { flush(); next }
+    /^--- / { flush(); next }
+    /^\+\+\+ / {
+      name = substr($0, 5); sub(/\t.*/, "", name); s = ENVIRON["DIFF_STRIP"]
+      if (s != "" && index(name, s) == 1) name = substr(name, length(s) + 1)
+      next
+    }
+    /^@@ / {
+      n = split(substr($2, 2), x, ","); ol = x[1]; oldn = n > 1 ? x[2] : 1
+      n = split(substr($3, 2), x, ","); nl = x[1]; newn = n > 1 ? x[2] : 1
+      if (oldn == 0 && ol == 0) what = "  (new file)"
+      if (newn == 0 && nl == 0) what = "  (deleted or empty)"
+      buf = buf c "      ── line " (nl ? nl : 1) " ──" o "\n"
+      next
+    }
+    { flush(); print b $0 o }
+    END { flush() }'
+}
+
 # What a rebuild or recreate would pick up that no human has reviewed:
 # .devcontainer versus the last build's copy, .git/config and .git/hooks
 # versus the pre-setup copies, nested repositories, a commondir redirect.
@@ -730,7 +780,9 @@ _agent_sandbox_review_gate() {
     print -u2 "agent-sandbox: .devcontainer differs from the image's last build — the $action uses whatever is in there."
     if [[ -d $state/devcontainer ]]; then
       print -u2 "agent-sandbox: changes since that build (last build → now):"
-      diff -ru "$state/devcontainer" "$dir/.devcontainer" 2>&1 | sed 's/^/agent-sandbox:   /' >&2
+      # -N: a file added since then is shown in full, not just named.
+      diff -ruN "$state/devcontainer" "$dir/.devcontainer" 2>&1 | _agent_sandbox_render_diff "$dir/" >&2
+      print -u2
     else
       print -u2 "agent-sandbox: (no build copy in $state — the image was built outside agent-sandbox; compare by hand before answering)"
     fi
@@ -738,12 +790,14 @@ _agent_sandbox_review_gate() {
 
   if [[ -f $state/setup-git-config || -d $state/setup-git-hooks ]]; then
     out=""
-    [[ -f $state/setup-git-config ]] && out+=$(diff -u "$state/setup-git-config" "$dir/.git/config" 2>&1)
-    [[ -d $state/setup-git-hooks ]] && out+=$(diff -ru "$state/setup-git-hooks" "$dir/.git/hooks" 2>&1)
+    [[ -f $state/setup-git-config ]] && out+=$(diff -u "$state/setup-git-config" "$dir/.git/config" 2>&1)$'\n'
+    [[ -d $state/setup-git-hooks ]] && out+=$(diff -ruN "$state/setup-git-hooks" "$dir/.git/hooks" 2>&1)
+    out=${out##$'\n'}
     if [[ -n $out ]]; then
       ask=1
       print -u2 "agent-sandbox: .git/config or .git/hooks changed while a setup container existed (before setup → now):"
-      print -u2 -r -- "$out" | sed 's/^/agent-sandbox:   /' >&2
+      print -r -- "$out" | _agent_sandbox_render_diff "$dir/" >&2
+      print -u2
       print -u2 "agent-sandbox: the host's git runs what these name (core.fsmonitor, core.hooksPath, hooks)."
     fi
   fi

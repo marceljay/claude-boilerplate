@@ -563,7 +563,7 @@ reset_state image container running iptables_drop has_tmux
 out=$(print n | agent-sandbox-rebuild "$proj" 2>&1); rc=$?
 assert_eq "agent-sandbox-rebuild with changed .devcontainer and 'n' → aborted" 1 $rc
 assert_eq "  nothing built" "" "$(actions)"
-assert_has "  shows the diff against the last build" "$out" "+x"
+assert_has "  shows the diff against the last build" "$out" " +  x"
 assert_has "  names the file" "$out" "Dockerfile"
 reset_state image container running iptables_drop has_tmux
 out=$(print y | agent-sandbox-rebuild "$proj" 2>&1); rc=$?
@@ -839,6 +839,22 @@ reset_state image container running
 out=$(agent-sandbox-ports "$proj")
 assert_has "agent-sandbox-ports → docker port <name>" "$(logline port)" "port claude-my-proj"
 assert_has "  prints the mapping" "$out" "127.0.0.1:55000"
+
+print "diff rendering"
+mkdir -p "$tmp/d/old" "$tmp/d/new"
+print -l one two '-- sql' four > "$tmp/d/old/a"
+print -l one TWO four $'esc\e[2Khidden' > "$tmp/d/new/a"
+print fresh > "$tmp/d/new/b"
+out=$(diff -ruN "$tmp/d/old" "$tmp/d/new" | _agent_sandbox_render_diff "$tmp/d/new/" 2>/dev/null)
+assert_has "file header with counts" "$out" "━━━ a  +2 -2"
+assert_has "  new file marked and shown" "$out" "━━━ b  +1 -0  (new file)"
+assert_has "  its content" "$out" "    1  +  fresh"
+assert_has "added line has its new line number" "$out" "    2  +  TWO"
+assert_has "removed line starting with -- is content, not a header" "$out" "    3  -  -- sql"
+assert_has "escape sequences are neutralized" "$out" "esc?[2Khidden"
+assert_not_has "  no escape byte without a terminal" "$out" $'\e'
+awk_of() { sed -n '/^    function flush() {/,/^    END { flush() }/p' "$1" | sed 's/^\(    END { flush() }\).*/\1/' }
+[[ -n $(awk_of "$src") && $(awk_of "$src") == $(awk_of "$here/../sync-harness.sh") ]] && ok "same diff renderer in sync-harness.sh" || bad "same diff renderer in sync-harness.sh"
 
 print "sourcing"
 out=$(zsh -fc "

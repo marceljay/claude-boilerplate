@@ -109,16 +109,51 @@ else
   C_BOLD='' C_DIM='' C_RED='' C_GREEN='' C_YELLOW='' C_CYAN='' C_OFF=''
 fi
 
-# A unified diff with +/-/@@ coloured (headers = first two lines only, so a
-# removed line that happens to start with "--" isn't mistaken for one).
-# Never fails the script: diff exits 1 on differences by design.
+# A unified diff made easy to scan: line numbers (new file for added and
+# unchanged lines, old file for removed ones), a solid green/red marker in
+# front of each changed line, unchanged lines dimmed. Without colour the
+# same layout with plain +/-. Control characters show as "?", so file
+# content cannot send escape sequences that hide a change. The awk program
+# is the same as in agent-sandbox.zsh's _agent_sandbox_render_diff; a test
+# compares them. Never fails the script: diff exits 1 on differences.
 show_diff() {
-  diff -u "$1" "$2" | awk -v b="$C_BOLD" -v c="$C_CYAN" -v g="$C_GREEN" -v r="$C_RED" -v o="$C_OFF" '
-    NR <= 2 && /^(\+\+\+|---) / { print b $0 o; next }
-    /^@@/  { print c $0 o; next }
-    /^\+/  { print g $0 o; next }
-    /^-/   { print r $0 o; next }
-           { print }' || true
+  local v=''
+  [ -z "$C_OFF" ] || v=$'\033[7m'
+  diff -u "$1" "$2" | LC_ALL=C tr '\000-\010\013-\037\177' '?' | awk -v b="$C_BOLD" -v d="$C_DIM" -v c="$C_CYAN" -v g="$C_GREEN" -v r="$C_RED" -v v="$v" -v o="$C_OFF" '
+    function flush() {
+      if (name != "" && ENVIRON["DIFF_NAMES"] != "") {
+        printf "\n%s━━━ %s%s  %s+%d%s %s-%d%s%s\n", b, name, o, g, add, o, r, del, o, what
+      }
+      printf "%s", buf; buf = name = what = ""; add = del = 0
+    }
+    function row(num, mark, c, t) {
+      buf = buf sprintf("%s%5d%s %s %s %s %s%s%s\n", d, num, o, (c == "" ? "" : c v), mark, o, (c == "" ? d : c), t, o)
+    }
+    oldn > 0 || newn > 0 {
+      m = substr($0, 1, 1); t = substr($0, 2)
+      if (m == "+") { newn--; add++; row(nl++, "+", g, t) }
+      else if (m == "-") { oldn--; del++; row(ol++, "-", r, t) }
+      else if (m != "\\") { oldn--; newn--; ol++; row(nl++, " ", "", t) }
+      next
+    }
+    /^\\/ { buf = buf "          " d "(no newline at end of file)" o "\n"; next }
+    /^diff / { flush(); next }
+    /^--- / { flush(); next }
+    /^\+\+\+ / {
+      name = substr($0, 5); sub(/\t.*/, "", name); s = ENVIRON["DIFF_STRIP"]
+      if (s != "" && index(name, s) == 1) name = substr(name, length(s) + 1)
+      next
+    }
+    /^@@ / {
+      n = split(substr($2, 2), x, ","); ol = x[1]; oldn = n > 1 ? x[2] : 1
+      n = split(substr($3, 2), x, ","); nl = x[1]; newn = n > 1 ? x[2] : 1
+      if (oldn == 0 && ol == 0) what = "  (new file)"
+      if (newn == 0 && nl == 0) what = "  (deleted or empty)"
+      buf = buf c "      ── line " (nl ? nl : 1) " ──" o "\n"
+      next
+    }
+    { flush(); print b $0 o }
+    END { flush() }' || true
 }
 
 # Status line: "<word>  <rest>" with the word coloured by what it means.

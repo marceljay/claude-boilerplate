@@ -1,7 +1,7 @@
 # agent-sandbox.zsh: run Claude Code in a per-project Docker container — plain Docker
 # from the host, no devcontainer CLI, no VS Code attach.
 #
-# AGENT_SANDBOX_VERSION=1.8.2
+# AGENT_SANDBOX_VERSION=1.8.3
 #
 # Source this from ~/.zshrc (`scripts/sync-harness.sh --install-shell` copies
 # it to ~/.config/zsh/agent-sandbox.zsh and prints the line). Keep the installed copy
@@ -391,8 +391,43 @@ _agent_sandbox_suggest_ports() {
   print "agent-sandbox: $base:$base is now active in $f"
   print "agent-sandbox: start the dev server on 0.0.0.0:$base in the container; it is at http://localhost:$base on this machine"
   if docker container inspect "$(_agent_sandbox_name "$dir")" >/dev/null 2>&1; then
-    print "agent-sandbox: the existing container gets it with: agent-sandbox-recreate${1:+ ${(q-)1}}"
+    print -u2 "agent-sandbox: NOT ACTIVE YET: a container keeps the ports it was created with, and yours already exists."
+    _agent_sandbox_offer_recreate "$1"
   fi
+  return 0
+}
+
+# Asks whether to recreate the container now (default No). $1 = the [dir]
+# argument as typed. Returns 0 when it was recreated.
+_agent_sandbox_offer_recreate() {
+  emulate -L zsh
+  local reply
+  print -nu2 "agent-sandbox: recreate it now? Ends what runs in it; sign-in and conversations are kept. [y/N] "
+  read -r reply || reply=n
+  [[ -t 0 ]] || print -u2
+  if [[ $reply == [yY]* ]]; then agent-sandbox-recreate "$@"; return; fi
+  print -u2 "agent-sandbox: later: agent-sandbox-recreate${1:+ ${(q-)1}}"
+  return 1
+}
+
+# Compares the ports file with the ports the existing container was created
+# with. Prints what differs and returns 1; 0 when they match (or the file is
+# invalid, which the next create reports). $1 = dir, $2 = container name.
+_agent_sandbox_ports_current() {
+  emulate -L zsh
+  local out
+  local -a want have missing extra
+  out=$(_agent_sandbox_port_entries "$1" 2>/dev/null) || return 0
+  want=(${(f)out})
+  out=$(docker container inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{printf "%s:%v\n" .HostPort $p}}{{end}}{{end}}' "$2" 2>/dev/null) || return 0
+  have=(${${(f)out}%/tcp})
+  have=(${have/#0:/:})
+  missing=(${want:|have}) extra=(${have:|want})
+  (( $#missing + $#extra )) || return 0
+  (( $#missing )) && print -u2 "agent-sandbox: in the ports file but NOT ACTIVE in the container: ${(j:, :)${missing#:}}"
+  (( $#extra )) && print -u2 "agent-sandbox: no longer in the ports file but STILL PUBLISHED: ${(j:, :)${extra#:}}"
+  print -u2 "agent-sandbox: a container keeps the ports it was created with; changes need agent-sandbox-recreate."
+  return 1
 }
 
 # First question of --suggest. Uses the caller's locals (f, default, hint,
@@ -1016,6 +1051,10 @@ agent-sandbox() {
       docker rm -f "$name" >/dev/null || return 1
       _agent_sandbox_snapshot_git "$dir" "$name"
       _agent_sandbox_create "$dir" setup || return 1
+    elif [[ $mode == normal ]] && ! _agent_sandbox_ports_current "$dir" "$name"; then
+      # A question, not a warning: attaching to tmux clears the screen.
+      _agent_sandbox_offer_recreate ${1:+"$1"}
+      docker container inspect "$name" >/dev/null 2>&1 || return 1   # recreate failed halfway
     fi
   else
     [[ $mode == setup ]] && _agent_sandbox_snapshot_git "$dir" "$name"

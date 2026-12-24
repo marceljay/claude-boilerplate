@@ -509,8 +509,13 @@ only writes commented-out lines, and whether to publish its first port
 there). To publish later, uncomment a line or run it again.
 `sync-harness.sh` asks the same questions. Use the same number inside and
 outside and start the dev server on it (`vite --host 0.0.0.0 --port 24310
---strictPort`), so the URL is identical on both sides. Apply a change with
-`agent-sandbox-recreate`.
+--strictPort`), so the URL is identical on both sides.
+
+**Port changes need a new container.** Docker sets ports when a container is
+created, so a changed file does nothing for an existing one, not even after a
+restart. Run `agent-sandbox-recreate` (no image build), or change the file
+before `agent-sandbox-rebuild`. `--suggest` offers to recreate, and
+`agent-sandbox` asks before attaching when the file and the container differ.
 
 There is no `$BROWSER`: `/dev` prints the `http://localhost:<port>` URL for a
 fixed port (the container knows its fixed pairs from `AGENT_SANDBOX_PORTS`),

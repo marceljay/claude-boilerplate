@@ -40,7 +40,7 @@ case "$sub" in
   container)
     shift   # inspect
     if [ "${1:-}" = -f ]; then
-      case "$2" in *PortBindings*) cat "$S/bindings"; exit ;; esac
+      case "$2" in *.Name*PortBindings*) cat "$S/bindings"; exit ;; *PortBindings*) cat "$S/own_ports" 2>/dev/null; exit 0 ;; esac
       [ -e "$S/container" ] || exit 1
       case "$2" in
         *State.Running*) if [ -e "$S/running" ]; then echo true; else echo false; fi ;;
@@ -163,7 +163,7 @@ actions() {
 logline() { grep -m1 -- "^$1 " "$AGENT_SANDBOX_STUB_STATE/log" }
 run_agent() {   # runs "$@" capturing rc, stderr
   err=$tmp/err; : > "$err"
-  "$@" 2>"$err" >/dev/null
+  "$@" 2>"$err" >/dev/null </dev/null
   rc=$?
   stderr=$(<"$err")
 }
@@ -421,6 +421,24 @@ reset_state image container running iptables_drop has_tmux
 bindings "/claude-my-proj|true|$lp/tcp|$lp"
 _agent_sandbox_check_ports "$proj" claude-my-proj file "" 2>/dev/null && ok "the container's own running port is no conflict" || bad "the container's own running port is no conflict"
 
+print "ports file differs from the existing container"
+own_ports() { print -rl -- "$@" > "$AGENT_SANDBOX_STUB_STATE/own_ports" }
+printf '24310:3000\n5173\n' > "$ports_file"
+reset_state image container running iptables_drop has_tmux
+own_ports '24310:3000/tcp' ':5173/tcp'
+run_agent agent-sandbox "$proj"
+assert_not_has "same ports → no question" "$stderr" "recreate it now"
+own_ports ':5173/tcp' ':8080/tcp'
+run_agent agent-sandbox "$proj"
+assert_has "added port is named" "$stderr" "NOT ACTIVE in the container: 24310:3000"
+assert_has "  removed port is named" "$stderr" "STILL PUBLISHED: 8080"
+assert_eq "  end of input → attaches to the old container" "tmux tmux" "$(actions)"
+reset_state image container running iptables_drop has_tmux
+own_ports ':5173/tcp'
+_agent_sandbox_devcontainer_hash "$proj" > "$AGENT_SANDBOX_STUB_STATE/image_hash"
+print y | agent-sandbox "$proj" >/dev/null 2>&1
+assert_eq "answer y → recreated, then attached" "rm run firewall tmux" "$(actions)"
+
 print "agent-sandbox-ports --suggest"
 template='# comment\n# 3000\n'
 suggest() {   # $1 = stdin, rest = options
@@ -471,6 +489,13 @@ assert_eq "  a free one is taken" "23460:23460" "$(_agent_sandbox_port_entries "
   done
   exit 0
 ) && ok "used blocks are never suggested" || bad "used blocks are never suggested"
+reset_state image container running
+suggest 'y\ny\n'
+assert_has "published with an existing container → says it is not active" "$out" "NOT ACTIVE YET"
+assert_eq "  end of input → container kept" "" "$(actions)"
+suggest 'y\ny\ny\ny\n'
+assert_eq "  answer y → recreated" "rm run" "$(actions)"
+assert_has "    with the new port" "$(logline run)" "-p 127.0.0.1:2"
 reset_state ps_fail
 suggest 'n\n'
 assert_has "Docker unreachable → says it was not checked" "$out" "NOT checked"

@@ -8,4 +8,6 @@
   `agent-sandbox-ports --suggest` reserves a random free block of ten ports
   in 20000-29999 as comments and asks separately, default No, whether to
   publish the first; `sync-harness.sh` asks the same when a project has no
-  ports listed or reserved.
+  ports listed or reserved. When the ports file differs from what the
+  existing container publishes, `--suggest` and `agent-sandbox` say so and
+  offer to recreate it.

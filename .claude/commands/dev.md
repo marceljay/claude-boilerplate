@@ -69,6 +69,11 @@ recorded default port (see step 1a), falling back to stack detection.
      Exception: `$AGENT_SANDBOX_PORTS` lists fixed `<host>:<container>` pairs.
      When it is set, start the server on one of those container ports (e.g.
      `--port 24310 --strictPort`), not the framework's default.
+     A `<host>:<container>` line in `.devcontainer/agent-sandbox-ports` that is
+     **missing from `$AGENT_SANDBOX_PORTS`** is not active: Docker sets ports
+     when the container is created, and the line was added later. Never give
+     that URL as working; tell the user to run `agent-sandbox-recreate` on the
+     host (it ends this session; `claude --continue` resumes it).
    - **On the host:** open a new terminal window/tab running the dev command so
      it stays up independently (PowerShell: `Start-Process powershell
 -ArgumentList '-NoExit','-Command','cd \"PROJECT_PATH\"; DEV_COMMAND'`).

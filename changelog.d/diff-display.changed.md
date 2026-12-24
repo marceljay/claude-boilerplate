@@ -4,5 +4,5 @@
   rebuild review also gets a header per file with `+`/`-` counts, shows
   added files in full instead of only naming them, and shows control
   characters as `?`, so file content cannot hide a change with escape
-  sequences. agent-sandbox.zsh 1.8.2: reinstall with
+  sequences. agent-sandbox.zsh 1.8.3: reinstall with
   `scripts/sync-harness.sh --install-shell`.

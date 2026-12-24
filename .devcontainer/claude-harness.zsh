@@ -136,6 +136,7 @@ Firewall: sudo /usr/local/bin/init-firewall.sh re-applies it on this live contai
   container restart; agent-sandbox.zsh re-applies them, the VS Code path runs it on start.
 Ports (agent-sandbox.zsh): \`docker port \${AGENT_SANDBOX_CONTAINER_NAME:-<container>} <port>\` on the host
   shows where a container port landed; publish ports via .devcontainer/agent-sandbox-ports.
+  Fixed host:container pairs, at http://localhost:<host>: ${AGENT_SANDBOX_PORTS:-none}
 HELP
 }
 

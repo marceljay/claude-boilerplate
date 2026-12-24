@@ -119,7 +119,9 @@
   // same host port — don't hardcode a host port here or in your dev server
   // (bind it to 0.0.0.0 so the forward works). The host port isn't readable
   // from inside; open URLs via "$BROWSER" (VS Code's openExternal helper),
-  // which resolves the forward. See .claude/README.md §7.
+  // which resolves the forward. See .claude/README.md §7. A project that needs
+  // a fixed host port adds "forwardPorts" plus "portsAttributes" with
+  // "requireLocalPort": true for a number of its own (README 3.4).
   "otherPortsAttributes": { "onAutoForward": "notify" },
   "postStartCommand": "sudo /usr/local/bin/init-firewall.sh",
   "waitFor": "postStartCommand"

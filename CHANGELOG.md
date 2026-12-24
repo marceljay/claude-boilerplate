@@ -5,36 +5,159 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-### Changed
+## [0.4.0-alpha] - 2026-12-24
 
-- **PR descriptions list the branch's commits.** The `/pr` template has a
-  mandatory Commits section: one line per commit, oldest first, short sha
-  and the commit title verbatim from `git log`. Applies to both the `gh`
-  path and the `.temp/` file fallback; CLAUDE.md carries the one-line rule
-  so it holds when a PR is asked for in prose.
-- **`sync-harness.sh` output is readable at a glance.** Prompts were a bare
-  `path: [y/N]` line right under a unified diff and got lost in it. Every
-  question now sits after a blank line and a dim ruler, as a bold `?`
-  question with the choices dimmed beside it; diffs colour `+`/`-`/`@@`;
-  status words are weighted (`WARNING` red, `overwrote`/`moved`/`created`
-  yellow, `in sync`/`kept` dim). All of it degrades to plain text when
-  piped, under `NO_COLOR`, or with `TERM=dumb`.
-- **Per-project choices move out of the synced `.claude/CLAUDE.md` into
-  `.claude/CUSTOM.md`, which wins on conflict.** Two downstream repos deviate
-  from the defaults — `.claude/` gitignored as personal tooling, STATUS.md
-  tracked at the root for contributors — and Claude reported the deviation
-  as a contradiction, because the recorded lines lived inside the very file
-  `sync-harness.sh` overwrites and that file described the defaults as
-  rules. Now `.claude/CLAUDE.md` is pure harness, opens with "CUSTOM.md
-  wins", and imports it with `@CUSTOM.md`; CUSTOM.md has `## Harness
-  settings` (the six recorded lines; `STATUS.md:` may carry a path) and
-  `## Deviations`. `/init` fills it, `/remember` routes behavioural
-  preferences there, a sync creates the stub when missing and moves any
-  lines older copies still had in `.claude/CLAUDE.md` before offering to
-  overwrite it, and `new-project.sh` resets it on detach.
+Highlights: run Claude Code in a sandboxed container straight from the host
+(`agent-sandbox`), a stricter firewall and a documented threat model, fixed
+dev-server ports, opt-in vulnerability scanning, and a `sync-harness.sh`
+that asks before every change.
+
+**After updating a project:**
+
+- Run `scripts/sync-harness.sh --install-shell` on the host for
+  `agent-sandbox.zsh` 1.8.3. The commands are `agent-sandbox …`; the
+  earlier `agent …` names are gone.
+- Rebuild the container (`agent-sandbox-rebuild`): the Dockerfile and
+  firewall changed.
+- VS Code's "Reopen in Container" now needs a one-time opt-in per host:
+  `touch ~/.config/zsh/agent-sandbox-allow-vscode`.
 
 ### Added
 
+- **`agent-sandbox-check [-q] [dir]`: the host-side checks without Docker
+  and without attaching.** `agent-sandbox` looks for a `.git/commondir`
+  redirect, unlisted nested repositories and an unfinished rebase only
+  when it starts; the agent can create the last two afterwards. The new
+  command runs the same checks on their own, from any subfolder of the
+  project, so they can directly precede git on the host
+  (`agent-sandbox-check && git status`). Exit 1 for what `agent-sandbox`
+  refuses on, a warning for an unfinished rebase, nothing checked outside
+  a project. The README shows an optional zsh function that runs it before
+  every `git` typed in that shell; editors and git-aware prompts are not
+  covered. The bash shim from `sync-harness.sh --install-shell` gains the
+  command.
+- **Fixed host ports for `agent-sandbox`.** A `<host>:<container>` line in
+  `.devcontainer/agent-sandbox-ports` always publishes on that host port
+  (loopback only); a bare port still gets one Docker picks. Before a
+  container is created or started, its fixed ports are checked against
+  running containers and other programs on the machine; a taken port stops
+  the start and names the holder. Fixed pairs reach the container as
+  `AGENT_SANDBOX_PORTS`, so `/dev` prints the real URL.
+  `agent-sandbox-ports --suggest` reserves a random free block of ten ports
+  in 20000-29999 as comments and asks separately, default No, whether to
+  publish the first; `sync-harness.sh` asks the same when a project has no
+  ports listed or reserved. When the ports file differs from what the
+  existing container publishes, `--suggest` and `agent-sandbox` say so and
+  offer to recreate it.
+- **Host-side `git init` guard.** Sourcing `agent-sandbox.zsh` now asks
+  before `git init` runs in a folder that is already a repository: it
+  changes nothing useful there but rewrites `.git/config`, which detaches
+  an agent-sandbox container's read-only mount until
+  `agent-sandbox-recreate`. A fresh `git init`, every other git command and
+  non-interactive use pass through; `command git init` bypasses it once,
+  `AGENT_SANDBOX_GIT_INIT_GUARD=0` turns it off. `agent-sandbox --version`
+  shows the loaded version, flags a stale shell and an inactive guard.
+  agent-sandbox.zsh 1.7.1.
+  The README's optional per-command check is now
+  `AGENT_SANDBOX_GIT_CHECK=1`; an existing `git() { agent-sandbox-check -q
+  … }` line placed before the `source` line is taken over automatically.
+- **`scripts/agent-sandbox.zsh`: run the dev container from the host without VS
+  Code.** `agent-sandbox` builds, creates, starts and attaches (tmux inside) with
+  plain Docker: only the project folder, two named volumes and
+  `NET_ADMIN`/`NET_RAW` — none of the host channels a VS Code attach opens
+  (SSH agent, keychain credential helper, `code` IPC, `$BROWSER`).
+  `.devcontainer/`, `.git/hooks/` and `.git/config` are mounted read-only
+  (and `.git` itself is a mount point, so it can't be renamed and replaced)
+  so an agent can't change what the next rebuild or the host's git runs. The
+  firewall is re-applied whenever the OUTPUT policy isn't DROP (checked, not
+  assumed); the image is labelled with a hash of `.devcontainer/` and `agent-sandbox`
+  warns on drift. `agent-sandbox --setup` creates a one-time container without the
+  read-only mounts and with prompts on, for `/init` and the detach script; plain
+  `agent-sandbox` refuses to attach to it until `agent-sandbox-rebuild`; `agent-sandbox-rebuild` and
+  `agent-sandbox-recreate` list `.devcontainer` changes since the last build and ask
+  first, and `agent-sandbox` refuses a same-named container that mounts another
+  folder. Also
+  `agent-sandbox-rebuild`, `agent-sandbox-recreate`, `agent-sandbox-stop`, `agent-sandbox-ports`,
+  `agent-sandbox-shell`; ports come from the per-project
+  `.devcontainer/agent-sandbox-ports` (loopback, ephemeral host port).
+  `scripts/sync-harness.sh --install-shell` installs it to
+  `~/.config/zsh/agent-sandbox.zsh` (plain copy, diff + backup on update, symlinks
+  refused, host only) and offers the `~/.zshrc` line; a normal sync offers
+  the same at the end. Tested against a stub `docker`
+  (`scripts/tests/agent_sandbox_test.zsh`).
+- **`cc-update [version]` updates Claude Code inside the container.** Manual
+  updates kept breaking: `claude update` and a bare `npm install -g` run from
+  `/workspace`, where the repo's `.npmrc` (`ignore-scripts=true`) stops the
+  postinstall that links the platform-native binary, leaving "native binary
+  not installed". The new shell function (in `claude-harness.zsh`, next to
+  `cc`/`ccw`) runs the same hardened install the Dockerfile uses — from
+  `$HOME`, with the postinstall explicitly allowed — retries once after
+  clearing a half-installed package, and verifies with `claude --version`.
+  The Dockerfile now also sets `DISABLE_UPDATES=1`: `DISABLE_AUTOUPDATER`
+  only stopped the background check, so a manual `claude update` could still
+  brick the install; now it refuses. `CLAUDE_CODE_VERSION` in
+  `devcontainer.json` stays `latest` (a per-rebuild snapshot) with a comment
+  on when to pin instead. Documented in `.claude/README.md` §7 and `cc-help`.
+- **50/72 commit messages are enforced by a hook.** `CLAUDE.md` states the
+  rule as hard (title ≤50, blank line, body wrapped at 72) and the new
+  `.claude/hooks/commit_msg_check.py` PreToolUse hook rejects a `git commit`
+  whose `-m` or heredoc message breaks it. Lines carrying a URL are exempt
+  from the 72 limit; editor and on-disk `-F` messages aren't judged.
+- **Harness version in the status line.** `sync-harness.sh` and
+  `new-project.sh` write the boilerplate's `git describe` output (for
+  example `v0.3.0-alpha-95-gab33011`) to the project's
+  `.claude/HARNESS_VERSION`, and the status line shows it shortened to
+  `harness v0.3.0-alpha+95`. A sync prints the old and the new version.
+  A `-dirty` suffix marks a sync from a boilerplate with uncommitted
+  changes. The boilerplate's own repo computes the version live.
+- **`sync-harness.sh` reports only what changed.** Files and directories
+  that already match are counted in one `in sync` line instead of one
+  line each, and plain harness files (`.claude/README.md`, `STACKS.md`,
+  `init-firewall.sh` and others) are copied only when they differ. Every
+  file a sync copies or updates is named on its own line, including
+  `.claude/HARNESS_VERSION`, instead of a per-directory count. The rebuild hint appears only when the target's
+  `.devcontainer/` changed, and an unchanged harness version prints as
+  `(unchanged)`.
+- **`lvim` shortcut**: starts Neovim with the file tree open on the left; with file arguments the cursor starts in the first file. Listed in `cc-help`.
+- **Neovim in the dev container**: Neovim 0.12.6 (sha256-pinned upstream release, no plugins) and ripgrep are installed, with netrw defaults that make `:Lexplore` a file tree on the left. Gives the `scripts/agent-sandbox.zsh` path an editor without VS Code.
+- **`docs/SECURITY-MODEL.md`: the harness threat model.** Fourteen
+  scenarios (firewall widening and bypass, `.git/config` and hooks,
+  `initializeCommand`, VS Code sockets and `$BROWSER`, copied `.gitconfig`,
+  published ports, terminal escape sequences, exfiltration through allowed
+  egress, packages, extensions, image inputs, stored credentials, host-side
+  harness files), each with vector, gain, current mitigation, residual risk
+  and a hand check; a control matrix comparing the `agent-sandbox.zsh` and VS Code
+  paths; the post-rebuild verification checklist; and the proposed next
+  controls with their trade-offs. README's "Security model" links to it.
+- **Opt-in CVE scanning and dependency updates.** `/init` now asks whether
+  to add a weekly GitHub Actions workflow that scans the lockfiles and the
+  built dev container image with a sha256-pinned Trivy (a fixable
+  HIGH/CRITICAL finding fails the run, which emails the owner) and a
+  Renovate config (7-day age gate, CVE fixes immediately, annotated
+  `*_VERSION` pins). Both ship as templates in `.claude/templates/security/`,
+  which `sync-harness.sh` now mirrors; the choice is recorded as
+  `Security scanning:` in CUSTOM.md. The boilerplate runs both itself: its
+  `renovate.json` also tracks the Dockerfile's sha256-pinned downloads
+  (git-delta, Neovim, zsh-in-docker). `new-project.sh` removes the
+  boilerplate's copies on detach.
+- **`sync-harness.sh` shows what changed since the last sync, and stops
+  a downgrade.** Before syncing, it reads the commit recorded in the
+  target's `.claude/HARNESS_VERSION` and lists the boilerplate commits
+  since then that touched the synced paths, each with its title and
+  summary paragraph (newest 25). `--install-shell` does the same for
+  `agent-sandbox.zsh`, finding the installed copy's commit by content (or
+  by its version line when it was edited). When the boilerplate checkout
+  is older than the target's harness or on another branch, it lists the
+  commits the sync would remove and asks before going on (default No);
+  an installed `agent-sandbox.zsh` newer than the one offered gets a
+  DOWNGRADE warning.
+- **`tmux` in the image, with a hardened `/etc/tmux.conf`.** `agent-sandbox.zsh`
+  attaches to a tmux session so a closed terminal tab doesn't end the Claude
+  session. The root-owned config sets `default-shell /bin/zsh`,
+  `history-limit 50000`, `mouse on`, and turns off `set-clipboard` (no OSC 52
+  writes to the host clipboard) and `allow-passthrough` (no raw escape
+  sequences relayed to the host terminal); both are defaults any pane can
+  change with `tmux set`, not a boundary.
 - **`release` skill: version management.** Until now the only guidance was
   the `log` skill's semver hint. The new skill owns the version: `git fetch
   origin --tags` before any conclusion about what has shipped (a stale local
@@ -52,21 +175,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   compare URL — instead of dumping the description into chat or trying to
   install tooling. `.temp/` joins `.gitignore` here and in `/init`'s
   universal base; CLAUDE.md §Git Conventions has the one-line rule.
-
-### Changed
-
-- **CLAUDE.md trimmed by a third (10.4 KB → 6.9 KB, 185 → 135 lines) with
-  no rule removed.** It is loaded on every message, and the 2026-09-07
-  audit found the same rationale stated up to five times across CLAUDE.md,
-  README §6, skills, and hook docstrings. Every imperative stays; the
-  anecdotes ("28 open boxes"), the three-option policy menus (now one line
-  each: "if no line is recorded, ask and record"), and the Preference
-  Persistence routing prose (now a pointer to `/remember`) moved out or
-  collapsed. All six per-project baton lines and every section name that
-  `/init`, `/remember`, and `sync-harness.sh` grep for are unchanged.
-
-### Added
-
 - **"Needs input" section in STATUS.md, overflow file, and an opt-in review
   page.** Downstream, items waiting on the user's decision kept landing in In
   Progress, where they read as active work. STATUS.md now has a fourth
@@ -116,16 +224,213 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   - `memory-backup/` is documented as deliberately committed (so: no
     secrets); the TS/vitest example files in `systematic-debugging` are
     noted in ATTRIBUTION as upstream examples, not a stack assumption.
+- Supply-chain hardening (2026-07-15). Root `.npmrc` with
+  `ignore-scripts=true` (no install-time code execution — the main npm
+  attack vector; caveat comments cover native-build packages and own
+  pre/post hooks) and `save-exact=true`. New **Supply-chain hardening**
+  section in `.devcontainer/STACKS.md`: the never-install-day-zero
+  principle (~7-day minimum release age), lockfile + frozen-CI baseline,
+  per-ecosystem guidance (pnpm `minimumReleaseAge` as the strongest native
+  option, yarn `enableScripts: false`, Go's structural safety, cargo
+  `--locked`/`cargo-deny`/`cargo-vet`, uv `exclude-newer`), and
+  Renovate/Dependabot cooldown as the universal age gate. `sync-harness.sh`
+  now carries `.npmrc` in its ask-first group.
 
 ### Changed
 
+- **The `agent` command family is renamed `agent-sandbox`.** Host-side
+  commands are `agent-sandbox`, `agent-sandbox-setup`, `agent-sandbox-shell`,
+  `agent-sandbox-rebuild`, `agent-sandbox-recreate`, `agent-sandbox-stop`,
+  `agent-sandbox-ports`; the file is `scripts/agent-sandbox.zsh`, installed to
+  `~/.config/zsh/agent-sandbox.zsh`; the per-project lists are
+  `.devcontainer/agent-sandbox-ports` and `.devcontainer/agent-sandbox-nested-repos`;
+  the environment variables are `AGENT_SANDBOX_CONTAINER_NAME`,
+  `AGENT_SANDBOX_TZ` and `AGENT_SANDBOX_ALLOW_VSCODE`, the reopen marker file
+  `~/.config/zsh/agent-sandbox-allow-vscode`, the image labels
+  `agent-sandbox.*`, the host state directory `~/.cache/agent-sandbox/`.
+  `agent` alone was too generic next to the AI agent the docs talk about.
+  Migration: `sync-harness.sh --install-shell` offers to remove the old
+  `agent.zsh` and rewrite the `.zshrc` line; a sync renames a target's
+  `agent-ports` and `agent-nested-repos`. Container and volume names
+  (`claude-<folder>`) do not change, so existing containers are picked up.
+- **Changelog entries are per-change fragments, not edits to `CHANGELOG.md`.**
+  Several agents on separate branches or worktrees all inserted at the top
+  of `[Unreleased]` and conflicted at the same spot on every merge. Now the
+  `log` skill writes `changelog.d/<slug>.<type>.md` on the branch;
+  `.claude/scripts/changelog_fold.py` folds fragments into `[Unreleased]`
+  (or into the new version section at a `release` cut) on the release
+  branch only; `/pr` checks the branch carries its fragment; `/status`
+  counts pending fragments as recently completed. `Changelog: fragments |
+  inline` in CUSTOM.md records the choice (`/init` asks; fragments is the
+  default). This entry is the first fragment.
+- **Clipboard threat model**: `docs/SECURITY-MODEL.md` §4.8 now lists the clipboard exploit paths and the safe ways to copy and paste. It corrects the earlier claim that `set-clipboard off` stops the container from writing the host clipboard: `tmux set-buffer -w` and `tmux refresh-client -l` bypass it, so the host terminal's clipboard permission is the real control. README tells iTerm2 users to keep that permission off and to copy with Option-drag.
+- **Dependency updates:** git-delta 0.18.2 → 0.24.0, Neovim 0.12.6 →
+  0.13.0 and zsh-in-docker 1.2.0 → 1.2.1 in the dev container image (the
+  shell no longer overwrites an existing `TERM` with `xterm`); Trivy 0.76.2
+  → 0.77.0 and the Ubuntu 26.04 runner in the security scan workflow and
+  its project template. Rebuild the container to get the image updates.
+- **Diffs are easier to read** in the `agent-sandbox-rebuild` /
+  `agent-sandbox-recreate` review and in `sync-harness.sh`: solid green and
+  red markers on changed lines, line numbers, dimmed unchanged lines. The
+  rebuild review also gets a header per file with `+`/`-` counts, shows
+  added files in full instead of only naming them, and shows control
+  characters as `?`, so file content cannot hide a change with escape
+  sequences. agent-sandbox.zsh 1.8.3: reinstall with
+  `scripts/sync-harness.sh --install-shell`.
+- **Firewall: no blanket SSH or DNS, IPv6 blocked, re-runnable on a live
+  container.** `init-firewall.sh` no longer opens TCP 22 to the world
+  (GitHub SSH is covered by GitHub's IP ranges) or UDP 53 to any resolver
+  (DNS tunnelling); DNS is allowed only to the nameservers in
+  `/etc/resolv.conf` plus loopback. `ip6tables` drops all IPv6 egress.
+  Outbound to the Docker gateway's /24 is off unless `allowed-domains.txt`
+  carries the `# allow-host-network` directive (inbound from it stays open
+  for published ports). The script now fetches GitHub meta and resolves all
+  domains *before* touching rules, builds the ipset beside the old one and
+  `ipset swap`s it, and replaces the filter table in one `iptables-restore`
+  — so `sudo /usr/local/bin/init-firewall.sh` on a running container works
+  and stays fail-closed, and the nat/mangle tables (Docker's DNS redirect)
+  are never flushed. New self-tests: DNS still resolves, TCP 22 to a
+  non-GitHub address blocked, DNS to a foreign resolver blocked, IPv6
+  egress blocked where IPv6 exists.
+- **Linux hosts are first-class for `agent-sandbox.zsh`.** The image takes
+  `USER_UID`/`USER_GID` build args and renumbers the `node` user, and
+  `agent-sandbox` passes the host's ids on Linux (native Docker Engine keeps host
+  ownership on bind mounts, so a uid-1000 container could not write a repo
+  owned by uid 1001); the image is labelled with the uid it was built for
+  and `agent-sandbox` warns on mismatch. `sync-harness.sh --install-shell` detects a
+  bash login shell and offers a `~/.bashrc` block that runs the functions
+  through `zsh -c`. README and `docs/SECURITY-MODEL.md` are host-neutral,
+  with Linux notes: shared kernel (no VM), the gateway being the host,
+  Docker-group hygiene, terminal and credential-helper equivalents.
+- **README restructured.** Numbered sections and subsections (1 to 5, with
+  3.1 to 3.10 under the dev container), a table of contents to match, long
+  paragraphs split by topic, and the sandbox-versus-reopen comparison
+  rewritten as a list. Six Mermaid diagrams render on GitHub: the two
+  getting-started paths, the host/container/firewall arrangement, the
+  `agent-sandbox` start sequence, the read-only mounts inside
+  `/workspace`, the firewall's decision order, and the STATUS.md to
+  CHANGELOG.md item flow. The security model's ASCII attack-surface map is
+  now a Mermaid diagram too. Section links from other documents point at the
+  new anchors.
+- **README documents the security model honestly.** New "Run without VS
+  Code (recommended)" section (install, commands, setup mode, ports, drift
+  warnings, what you give up) and a "Security model" section listing the VS
+  Code host channels, the bind-mount risks (`.devcontainer`, `.git/hooks`,
+  `.git/config` are executed by the host), and the firewall's known limits
+  (GitHub-wide egress, DNS tunnelling until a filtering resolver exists);
+  the firewall section no longer lists SSH, telemetry hosts or "the host
+  LAN" as allowed. macOS notes: iTerm2 3.6.10+, no `tmux -CC` for agent
+  sessions, window-title reporting off, what Docker Desktop's first-run
+  prompt grants. `.claude/README.md` §7, `CLAUDE.md`'s runtime bullet and
+  STACKS.md cover both container paths.
+- **Security model restructured.** `docs/SECURITY-MODEL.md` gains a table
+  of contents and numbered sections: 1 scope (trusted and not trusted, the
+  two start paths, Linux hosts), 2 assets, 3 attack surface map (now a
+  Mermaid diagram), 4 threat scenarios as 4.1 to 4.14 (scenario n is
+  section 4.n, so existing "scenario 3" references still hold), 5 control
+  matrix, 6 verification checklist grouped into firewall, read-only mounts and
+  git, VS Code reopen path, sandbox lifecycle, host and terminal, and 7
+  open items with the accepted residuals as their own subsection.
+  Each scenario's vector, gain, mitigation, residual and verify fields are
+  bullets, and the attack surface diagram is a compact top-down layout
+  with numbered channels explained in a table below it.
+- **Status line shows git position and dev-server state next to `ctx`.**
+  `usage-statusline.sh` now appends `branch@sha` of the checked-out commit
+  (plus `↑n ↓m` ahead/behind the upstream when non-zero, `wt:<name>` inside
+  a linked worktree, `@sha` alone on a detached HEAD) and, only for projects that have a dev server (recorded `Dev port:`,
+  package.json dev/start/serve script, Django, Makefile target, or a
+  Vite/Next/Astro/Nuxt/SvelteKit config), `dev server up :<port>` /
+  `dev server down`, probing the recorded port first, then the common dev
+  ports. Segments degrade
+  to being omitted when git, `jq`, or `ss` are unavailable. `/dev` now names
+  `CUSTOM.md` as where `Dev port:` lives, matching the other per-project lines.
+- **`sync-harness.sh` no longer overwrites local edits in the mirrored
+  `.claude/` directories, and no longer asks about a project's own
+  files.** Each file in `commands/`, `skills/`, `agents/`, `hooks/` and
+  `scripts/` is checked against the boilerplate's git history. A copy
+  that matches a past boilerplate version is updated without a prompt; a
+  copy that matches none was edited in the project, so the script shows
+  the diff and offers overwrite, keep, or keep plus a `.upstream` copy.
+  A file only the target has is listed for deletion only when the
+  boilerplate once shipped that path, together with the commit that
+  removed it; any other target-only file is the project's own and is
+  kept. Emptied folders are removed along with retired files. Each
+  directory reports `in sync` or a count of new, updated and kept files
+  instead of the old `mirrored` line. Without git history (no `.git`, or
+  a shallow clone) it falls back to asking about every target-only file.
+- **Claude Code telemetry and error reporting are switched off; `sentry.io`
+  and `statsig.com` leave the firewall allowlist.** Both hosts accept posts
+  from anyone with their own project key, so an open path to them was an
+  exfiltration channel. `DISABLE_ERROR_REPORTING=1` and `DISABLE_TELEMETRY=1`
+  are set in `devcontainer.json`'s `containerEnv` and by `agent-sandbox.zsh`
+  (names verified against the Claude Code docs; the umbrella
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` was not used because it also
+  disables `/feedback` and update checks). Side effect: `DISABLE_TELEMETRY`
+  stops feature-flag evaluation, so Remote Control is unavailable in the
+  container. `api.x.ai` moved to a commented optional entry; the VS Code
+  marketplace hosts stay, marked as needed only for the VS Code attach path.
+  `devcontainer.json` also gains a commented-out hardened `remoteEnv` block
+  (blank `BROWSER`, `SSH_AUTH_SOCK`, `VSCODE_IPC_HOOK_CLI`,
+  `REMOTE_CONTAINERS_IPC`, `GIT_ASKPASS`) with a note that it only hides the
+  channels and breaks `/dev`'s browser opening — off by default.
+- **VS Code "Reopen in Container" now needs a per-host opt-in and carries
+  the same read-only mounts as `agent-sandbox`.** `devcontainer.json` gains an
+  `initializeCommand` that runs the new `.devcontainer/initialize.sh` on
+  the host before every create and start: it refuses unless
+  `AGENT_SANDBOX_ALLOW_VSCODE=1` is set or `~/.config/zsh/agent-sandbox-allow-vscode`
+  exists (both outside the repository, so a cloned repo cannot flip it),
+  refuses a `.git/commondir` or `.git/worktrees/*/commondir` that
+  redirects git, creates the `.git/commondir` placeholder and `.vscode/`
+  when missing, and never runs git. The `mounts` list binds `.git` as its
+  own mount point and `.devcontainer`, `.vscode`, `.git/config`,
+  `.git/hooks` and `.git/commondir` read-only, so what the host executes
+  cannot be changed from inside on either path. `/init` therefore hands
+  `.devcontainer` edits to the host on the reopen path too; `agent-sandbox --setup`
+  stays the writable container. `sync-harness.sh` mirrors `initialize.sh`
+  and warns when a kept `devcontainer.json` lacks the wiring.
+  Tests: `scripts/tests/initialize_sh_test.sh`. Still missing on the
+  reopen path: the nested-repository check, `.git/modules/**/config`
+  mounts and the drift gate.
+- **PR descriptions list the branch's commits.** The `/pr` template has a
+  mandatory Commits section: one line per commit, oldest first, short sha
+  and the commit title verbatim from `git log`. Applies to both the `gh`
+  path and the `.temp/` file fallback; CLAUDE.md carries the one-line rule
+  so it holds when a PR is asked for in prose.
+- **`sync-harness.sh` output is readable at a glance.** Prompts were a bare
+  `path: [y/N]` line right under a unified diff and got lost in it. Every
+  question now sits after a blank line and a dim ruler, as a bold `?`
+  question with the choices dimmed beside it; diffs colour `+`/`-`/`@@`;
+  status words are weighted (`WARNING` red, `overwrote`/`moved`/`created`
+  yellow, `in sync`/`kept` dim). All of it degrades to plain text when
+  piped, under `NO_COLOR`, or with `TERM=dumb`.
+- **Per-project choices move out of the synced `.claude/CLAUDE.md` into
+  `.claude/CUSTOM.md`, which wins on conflict.** Two downstream repos deviate
+  from the defaults — `.claude/` gitignored as personal tooling, STATUS.md
+  tracked at the root for contributors — and Claude reported the deviation
+  as a contradiction, because the recorded lines lived inside the very file
+  `sync-harness.sh` overwrites and that file described the defaults as
+  rules. Now `.claude/CLAUDE.md` is pure harness, opens with "CUSTOM.md
+  wins", and imports it with `@CUSTOM.md`; CUSTOM.md has `## Harness
+  settings` (the six recorded lines; `STATUS.md:` may carry a path) and
+  `## Deviations`. `/init` fills it, `/remember` routes behavioural
+  preferences there, a sync creates the stub when missing and moves any
+  lines older copies still had in `.claude/CLAUDE.md` before offering to
+  overwrite it, and `new-project.sh` resets it on detach.
+- **CLAUDE.md trimmed by a third (10.4 KB → 6.9 KB, 185 → 135 lines) with
+  no rule removed.** It is loaded on every message, and the 2026-09-07
+  audit found the same rationale stated up to five times across CLAUDE.md,
+  README §6, skills, and hook docstrings. Every imperative stays; the
+  anecdotes ("28 open boxes"), the three-option policy menus (now one line
+  each: "if no line is recorded, ask and record"), and the Preference
+  Persistence routing prose (now a pointer to `/remember`) moved out or
+  collapsed. All six per-project baton lines and every section name that
+  `/init`, `/remember`, and `sync-harness.sh` grep for are unchanged.
 - **`backlog` skill folded into `update-status`.** Its trigger phrases moved
   into update-status's description and its steps into a "Backlog mode"
   section; the @ds1 credit moved to ATTRIBUTION.md. Three project-state
   skills instead of four: one less competing auto-fire trigger and ~250
   chars less loaded on every message. The audit's body-overlap check showed
   the reconcile rule stated three times across the four skills.
-
 - **Status line shows context-window fill next to the rate limits**
   (`… │ ctx 37%`). It was only shown as the fallback before rate-limit data
   arrived; it is the number that says when to `/clear` or `/compact`, and the
@@ -271,7 +576,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   before doing anything else, and evicts what already landed. It also
   documents its argument slot: `/update-status done: X`, `start: Y`,
   `blocked: Z — needs …`, `backlog: …`, `reconcile`, or plain prose.
-
 - Git-worktree guidance for parallel agents: new `.claude/README.md` §4
   subsection "Parallel work: git worktrees", a `.worktrees/` entry in
   `.gitignore`, and a lean pointer in `.claude/CLAUDE.md`. Subagents share one
@@ -304,7 +608,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   all four steps: global install, token into the **gitignored**
   `.claude/settings.local.json` (never a committed file), uncommenting the
   firewall domains, and the container rebuild that makes them take effect.
-
 - `.devcontainer/STACKS.md` §"Active scanning (Socket)" — documents
   [Socket](https://socket.dev) as the opt-in *detective* counterpart to the
   passive gates already in §Supply-chain hardening (age rule, no install
@@ -328,7 +631,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   recognizes the current attack; gives the exclude syntax for pnpm
   (`minimumReleaseAgeExclude`), Dependabot (`cooldown.exclude`, which beats
   `include`) and Renovate (`minimumReleaseAge: null` in a package rule).
-
 - Status line showing account rate-limit usage
   (`.claude/scripts/usage-statusline.sh` + a `statusLine` entry in
   `.claude/settings.json`) — prints the 5-hour and 7-day usage windows with
@@ -346,7 +648,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   per-machine in the gitignored `.claude/settings.local.json`
   (`"env": { "TZ": "Area/City" }`) or via the host `TZ` the devcontainer
   already forwards.
-
 - `.claude/README.md` §8 "Boilerplate detection & lifecycle" — documents how
   the harness tells the boilerplate's own dev repo apart from a copy made
   from it, which was previously implicit across three files. Covers the two
@@ -364,7 +665,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   `.boilerplate-dev` branch is normally unreachable but is the only guard
   stopping a stray `/init` from renaming the container and silently breaking
   first-run detection downstream.
-
 - `PreToolUse` guard hook (`.claude/hooks/block_destructive.py`) — the deny
   list is prefix-matched, so `rm -fr`, `rm -r -f`, and `git push -f` slipped
   past it. The hook tokenizes each Bash command (quote-aware, works in every
@@ -373,7 +673,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   main/master, `git reset --hard`, `git clean -f`, destructive SQL via DB
   clients, `dd` to block devices, `mkfs`. Fails open on internal errors but
   logs them to `.claude/logs/hook_errors.log`.
-
 - `/socratic` command — question instead of answer, on request. Default mode
   stress-tests a design/decision (assumptions, failure modes, discarded
   alternatives, one question at a time, no solutions until asked);
@@ -381,7 +680,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   command, not a skill: only the user knows when they want to be questioned
   instead of answered, so it must never auto-fire — and commands cost no
   always-on tokens.
-
 - `scripts/sync-harness.sh` — installs this repo's harness into an existing
   codebase, or refreshes a sibling project's stale copy (run from the **host**;
   a dev container can't see sibling dirs). **Install mode** (target has no
@@ -405,7 +703,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   `settings.json` permissions) get a diff and an overwrite prompt, defaulting
   to keep. Never touches `settings.local.json`, logs, or `_planning/`. No
   rsync dependency (tar/find/comm) so it runs on a stock macOS host.
-
 - `.devcontainer/STACKS.md` — per-stack recipes (Python, Go, Rust, Java, Ruby)
   for making the Node-first container serve other stacks: toolchain install
   (build time, firewall-exempt), the *exact* firewall domains (package managers
@@ -417,9 +714,233 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   deb.debian.org firewalled) while the docs claimed four-stack support.
   Automation of the recipe via `/init` is spec'd in the backlog, deferred
   until a real non-Node project exists to test against.
+- `/dev` accepts a port (`/dev 5173`): explicit argument > recorded
+  `Dev port:` line in the project CLAUDE.md > stack detection. The first
+  successful run on an explicitly requested port records it as that one-liner
+  (the `Commit policy:` pattern), making it the default for future runs;
+  detected/default ports are never recorded. The port is passed via the dev
+  command's own flag, not by editing config files.
+- README's Getting Started now has two explicit paths: **A** — new project
+  seeded from this repo (detach via `new-project.sh`, then `/init`); **B** —
+  existing codebase adopts the harness via `sync-harness.sh` install mode,
+  with a warning not to copy the whole repo (README/LICENSE/git history would
+  collide). `/init` step 0 recognizes the adopted case (no `.boilerplate-dev`,
+  no `new-project.sh`, real code + history present): nothing to detach, the
+  run is pure gap-filling.
+- Honest stack claim: README now distinguishes the stack-agnostic **harness**
+  from the Node-first **container** and links STACKS.md; `/init` warns when it
+  detects a non-Node stack inside the container instead of scaffolding into a
+  dead end; `init-firewall.sh`'s allowlist is now a commented, grouped
+  `allowed_domains` array (harness / Node / VS Code / additional stacks) noting
+  that edits require a rebuild because the image bakes the script in.
+- README's Dev Container section now states the platform limit up front: dev
+  containers are Linux, so native iOS/macOS work (Xcode, simulators, signing)
+  can't happen inside one — use the `.claude/` harness on the Mac host instead
+  (it's portable; only the container's isolation/firewall is lost).
+- Resolved the TDD-vs-CLAUDE.md contradiction with a **per-project testing
+  policy**, mirroring the commit policy: `Testing policy: on-request |
+  tests-with-features | tdd`, asked once (also by `/init`) and recorded as a
+  CLAUDE.md one-liner. The vendored `test-driven-development` skill now fires
+  only under the `tdd` policy or on explicit request instead of on every
+  feature/bugfix; CLAUDE.md's blanket "don't write new tests unless asked"
+  became the `on-request` option (and this repo's recorded policy).
+  `using-superpowers` was toned down: "invoke a clearly relevant skill before
+  starting, user instructions always win" replaces upstream's "1% chance →
+  ABSOLUTELY MUST invoke before ANY response" dispatch rule, red-flags table,
+  and brainstorm-before-plan-mode push, which kept dragging rigid skills into
+  tasks that hadn't opted in. Both modifications documented in ATTRIBUTION.md.
+- `status-staleness-check.sh` (SessionStart) now has a second, sharper check:
+  `STATUS_DRIFT` fires when In Progress is non-empty **and** commits have landed
+  since STATUS.md was last modified — the signature of "finished but never
+  cleared" — so it flags the very next session instead of waiting out the 7-day
+  staleness window. `save-context.sh` (PreCompact) now *replaces* its previous
+  compaction marker instead of appending, so markers no longer accumulate in
+  STATUS.md.
+- Subagents: `review-via-haiku`/`review-via-sonnet` (byte-identical except the
+  `model:` line) merged into one `review-diff` agent — Haiku by default, with
+  the Agent tool's per-invocation `model` override for a deeper Sonnet pass.
+  New `implement-scoped` agent (Sonnet, override to Haiku for mechanical edits)
+  implements precisely specced, self-contained changes: runs lint/tests on what
+  it touched, returns a diffstat plus what it verified, stops and asks instead
+  of guessing when the spec is ambiguous.
+- Deny list: added the common variants (`rm -fr`, `git push -f`) as free
+  tripwires; dropped `Bash(drop table:*)`, which could never match (SQL goes
+  through a client binary, not a bash prefix — the hook covers it now).
+- Project-state commands `/update-status`, `/log`, `/status`, `/backlog` are now
+  **skills** (`.claude/skills/<name>/SKILL.md`) so Claude invokes them itself when
+  a work item starts, completes, or blocks — fixes finished items lingering in
+  STATUS.md because nobody typed the command. Still invocable by name. The
+  `update-status` skill also cleans up PreCompact `<!-- context compacted -->`
+  markers, and CLAUDE.md now ties state upkeep to milestone commits ("a milestone
+  commit isn't complete until STATUS.md/CHANGELOG reflect it").
+- Subagent log: zero-token relic rows are gone. The hook no longer logs
+  interim SubagentStop events (parent polling a still-running agent — no usage
+  data, pure noise), while an *unreadable* transcript still logs as zeros on
+  purpose, since a streak of those is what exposed the 45b06df payload-field
+  regression. `subagent_summary.py --prune` rewrites the log to drop relics
+  from older hook versions (30 removed here); its docstring documents both
+  causes.
+- Subagent log/summary: the misleading `total_tokens` field (really just
+  uncached input + output — it excluded cache reads/writes, the bulk of most
+  runs' volume and ~2/3 of their cost) is renamed to `fresh_tokens`;
+  `subagent_summary.py` reads both names, relabels the column "Fresh", and
+  prints a short explainer of the per-turn cache mechanics and pricing
+  multipliers so the numbers can't be misread as totals.
 
 ### Fixed
 
+- **`agent-sandbox-recreate` and `agent-sandbox-rebuild` ask before ending
+  a live session.** When Claude Code is still running in the container,
+  they say that removing it ends the session and wait for a yes (default
+  No); `claude --continue` resumes the conversation afterwards. When the
+  read-only `.git/config` mount is missing, `agent-sandbox` now names the
+  usual cause: a host git command (`git init`, `git remote add`,
+  `push -u`, `git config`) rewrote the file, which detaches the mount.
+  Reinstall agent-sandbox.zsh (1.7.1) with
+  `scripts/sync-harness.sh --install-shell`.
+- **`agent-sandbox` shells show UTF-8 instead of `_`.** `docker exec`
+  started tmux and zsh with no locale and `TERM=xterm`, so the tmux client
+  replaced every non-ASCII character with `_`. `agent-sandbox` now passes
+  `LANG=C.UTF-8`, `TERM=xterm-256color` and the host's `COLORTERM`.
+  `sync-harness.sh --install-shell` now reminds you that already open shells
+  keep the old functions until you `source` the file or open a new tab.
+- **`agent-sandbox` refuses to attach when a read-only mount is missing
+  inside the container.** Docker Desktop was seen to drop the read-only
+  `.git/config` mount on a container restart while `docker inspect` still
+  listed it, which left `.git/config` writable from inside: an agent could
+  set `core.fsmonitor` or `core.hooksPath` and have the host's git or VS
+  Code run it. Every normal-mode attach now reads the container's own
+  `/proc/1/mountinfo` and refuses, pointing at `agent-sandbox-recreate`,
+  when `.devcontainer`, `.vscode`, `.git/hooks`, `.git/config`,
+  `.git/commondir` or a `.git/modules/**/config` is not mounted or mounted
+  writable. `agent-sandbox.zsh` is now version 1.6.0 (the UTF-8 fix
+  had shipped without a version change, so the installed copy reported
+  1.5.0 whether it had the fix or not).
+- A malformed line in `.devcontainer/allowed-domains.txt` now stops
+  `agent-sandbox`, `agent-sandbox-rebuild` and VS Code's "Reopen in
+  Container" before the image build, naming the line. Before, the build
+  ran to the end and the firewall rejected the file at the first
+  container start. agent-sandbox.zsh 1.7.2.
+- **`/dev` no longer announces a host port it cannot know.** Inside the dev
+  container the editor may forward container port 3000 to another host port,
+  and nothing in the container can read which. `/dev`, CLAUDE.md, and README
+  §7 now say so and hand URLs to `"$BROWSER"` (VS Code's `code --openExternal`
+  helper), which resolves the forward and opens the real host URL. The status
+  line suffixes the dev-server port with `(container)` there.
+- **Two more host-executed git files are out of the agent's reach.** A
+  registered submodule's `.git/modules/<name>/config` (read by the host's
+  `git status`) is now mounted read-only per file, and `agent-sandbox` refuses to
+  attach when a linked worktree's `.git/worktrees/<name>/commondir` holds
+  anything but `../..` (git run inside that worktree on the host would
+  follow it). `agent-sandbox` also reminds you to set `diff.ignoreSubmodules all`
+  on the host whenever nested repositories are listed; that setting was
+  verified to keep plain status, diff, log, fetch, grep, ls-files, stash,
+  checkout, add, commit, push, gc and fsck from spawning git in nested
+  repositories. It is a reporting setting, not a boundary: a command told
+  to recurse, an IDE's repository detection or a git-aware prompt inside
+  the directory still runs the nested repository's config.
+  The `.git/commondir` placeholder check now requires exactly one byte, so
+  a trailing newline is refused instead of being read as `.`.
+- **`agent-sandbox.zsh` never runs git inside the project on the host, and detects
+  the two bypasses of the read-only mounts.** A second review showed that `agent-sandbox-rebuild`'s
+  review gate ran `git status` in the repo before anything was reviewed —
+  after `agent-sandbox --setup`, where `.git/config` is writable, that call would
+  have executed a planted `core.fsmonitor`. The gate now diffs against copies
+  kept outside the repo (`~/.cache/agent-sandbox/<name>/`: `.devcontainer` from
+  the last build; `.git/config` and `.git/hooks` from before a setup
+  container) and asks; the only git call left is `git config --global`,
+  run from `/`. `agent-sandbox` and the gate refuse when `.git/commondir` exists
+  with anything but `.` (a one-file redirect of git's config and hooks past
+  the read-only mounts) and warn about nested repositories (a submodule
+  entry makes the host's `git status` read their config). Both bypasses
+  are documented in `docs/SECURITY-MODEL.md` scenario 3 with the decisions
+  still open: a read-only `commondir` placeholder, and a policy for nested
+  repositories.
+- **The two bypasses of the read-only mounts are closed on the sandbox path, and a failed
+  first firewall start fails closed on the VS Code path.** `agent-sandbox` creates
+  a `.git/commondir` placeholder holding `.` and mounts it read-only, so git
+  cannot be redirected to another config and hooks directory from inside;
+  `.vscode/` is mounted read-only too (created empty when missing), closing
+  editor tasks that run on folder open. Nested git repositories must be
+  listed in the new per-project `.devcontainer/agent-sandbox-nested-repos` (paths or
+  globs, read on the host); `agent-sandbox` and the rebuild gate refuse while an
+  unlisted one exists, since a submodule entry would make the host's git
+  read its config. `init-firewall.sh` gains an exit trap: when a first
+  start fails before any rule exists it applies a loopback-only DROP table
+  (recovery is a container restart); a failed re-run keeps the previous
+  rules, and `agent-sandbox` treats the fail-closed table as "not applied" and
+  stops the container. A read-only `.claude/` mount was considered and
+  deferred.
+- Dev container image pins Oh My Zsh and Powerlevel10k to commits and
+  turns off Oh My Zsh's update prompt. Before, every build ran Oh My
+  Zsh's installer from `master` unverified, and answering the prompt
+  pulled `master` into the running container.
+- **Commands no longer write `.git/config` or assume `$BROWSER`.** With
+  `.devcontainer/`, `.git/hooks/` and `.git/config` read-only under
+  `agent-sandbox.zsh`: `/pr` pushes with `git push origin HEAD` (no `-u`) and passes
+  `--head` to `gh pr create`; `ccw` adds worktrees with `--no-track`; `/init`
+  probes whether `.devcontainer` is writable and otherwise emits the exact
+  edits for the user to apply on the host (or says to run in `agent-sandbox
+  --setup`); `/dev` prints the container port and the `docker port
+  $AGENT_SANDBOX_CONTAINER_NAME <port>` command when `$BROWSER` is unset and points
+  at `.devcontainer/agent-sandbox-ports`. `claude-harness.zsh`'s header no longer
+  claims "no host access" and `cc-help` describes what a firewall re-run
+  does.
+- **`agent-sandbox` warns about an unfinished rebase, and the drift warning no
+  longer tells you to run git on the host.** A third external review
+  (2026-11-16) showed that a container can leave an interactive rebase
+  stopped before an `exec` line; `git rebase --continue` on the host then
+  runs it. `agent-sandbox`, the review gate and `.devcontainer/initialize.sh`
+  now warn (without blocking, without running git) when `.git/rebase-merge`,
+  `.git/rebase-apply` or `.git/sequencer` exists, also under
+  `.git/worktrees/*/`. The drift warning, the script header, the README and
+  `/init` point at `agent-sandbox-rebuild`, which shows the `.devcontainer`
+  diff without git, instead of `git diff -- .devcontainer`.
+  `docs/SECURITY-MODEL.md` scenario 3 documents the rebase case with the
+  rule "abort a rebase you did not start, never continue it", records as an
+  accepted residual risk that nested repositories and rebases are detected
+  only at attach and in the gate, and corrects the `diff.ignoreSubmodules`
+  note: `git add .`/`-A`/`-u` and a `.gitmodules` entry with `ignore = none`
+  are not covered by it. The script's messages no
+  longer present that setting as a remedy.
+- **No more intermittent "detected dubious ownership" from git in the
+  agent-sandbox container.** The image marks `/workspace` as a safe git
+  directory in the root-owned `/etc/gitconfig`; on Docker Desktop's
+  virtiofs a bind-mounted file can briefly report another owner, and only
+  VS Code's Dev Containers extension set this exception before. Needs
+  `agent-sandbox-rebuild`.
+- Dev container image installs Debian's pending security fixes
+  (`apt-get upgrade` on bookworm) at build time, and the security scan
+  ignores kernel-header CVEs and npm's bundled tar 7.x (until 2027-02-15),
+  neither of which the image can fix. Findings now also print to the job
+  log.
+- **`sync-harness.sh` no longer overwrites edited files without asking.**
+  `.claude/README.md`, `STACKS.md`, `init-firewall.sh`, `initialize.sh` and
+  `claude-harness.zsh` were replaced whenever they differed; they now follow
+  the mirrored-directory rule (an unedited old copy updates silently, an
+  edited one shows its diff and asks). The Dockerfile is replaced above the
+  `PROJECT LAYERS` line silently only when that section matches a past
+  boilerplate version; layers added above the line (e.g. a Playwright
+  install) now trigger a prompt instead of being dropped. Every prompt opens
+  with a header naming the file and its diff size, plus a legend for the
+  `-`/`+` sides.
+- **`sync-harness.sh` asks before every change it makes in a project.**
+  Updates to unedited older harness files, the Dockerfile's section above
+  the `PROJECT LAYERS` marker, new files, renames, the `CUSTOM.md` stub,
+  moving per-project lines out of `CLAUDE.md`, and the recorded
+  `.claude/HARNESS_VERSION` used to happen without a question; each now
+  shows its diff (or the start of a new file) and asks, default No.
+  Answering No to everything leaves the project unchanged. A fresh install
+  still asks once for creating files that do not exist yet. Executable
+  bits now follow the committed mode, so Markdown files are no longer made
+  executable in projects synced from a macOS checkout.
+- Git worktrees get the harness even when `.claude/` is gitignored: a root
+  `.worktreeinclude` allowlists CLAUDE.md, settings.json, hooks, skills,
+  commands, agents and scripts for Claude Code to copy into every worktree
+  it creates. Before, a `Harness: local` project's worktrees ran with no
+  instructions, hooks, status line, or permissions. Explicit list rather than
+  `.claude/`, which would also copy nested worktrees and logs (negation
+  patterns are ignored). `sync-harness.sh` carries it as an ask-first file.
 - **`/init` merges required entries into an existing `.gitignore`** instead
   of skipping when the file already exists (2026-07-06, commit 2e39b0c;
   recorded late — it had only lived as a "(b) done" note in STATUS.md).
@@ -536,6 +1057,18 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   entries (`node_modules/` etc.) are still only written on fresh creation.
   (Item (b) of the 2026-07-04 dry-run findings; (a), (c), (d) remain in the
   backlog.)
+- `.boilerplate-dev` marker (gitignored, so clones/copies never inherit it)
+  identifies the boilerplate's own dev repo: `first-run-check.sh` stops nagging
+  every session, `scripts/new-project.sh` refuses to detach (it would reset the
+  dev repo's history), and `/init` skips the detach offer and the container
+  rename (the default container name is the first-run detection signal and
+  must keep shipping). Recreate after a fresh clone: `touch .boilerplate-dev`.
+- Stale claim in `.claude/README.md` that the `PreCompact` hook "only does
+  `echo`" — it has run a real save script for a while.
+- The boilerplate's own `.gitignore` was missing the secret-file entries its
+  own security rule and `/init` template mandate (`.env*`, `*.pem`, `*.key`,
+  `credentials.json`, `Thumbs.db`) — found by dry-running `/init` against the
+  repo. Added them.
 
 ### Removed
 
@@ -548,82 +1081,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   shipped long ago but its checkboxes read 0/4 done, inviting a future session
   to redo it. The past lives in CHANGELOG.md and git history, not in plans.
 
-### Added
-
-- Supply-chain hardening (2026-07-15). Root `.npmrc` with
-  `ignore-scripts=true` (no install-time code execution — the main npm
-  attack vector; caveat comments cover native-build packages and own
-  pre/post hooks) and `save-exact=true`. New **Supply-chain hardening**
-  section in `.devcontainer/STACKS.md`: the never-install-day-zero
-  principle (~7-day minimum release age), lockfile + frozen-CI baseline,
-  per-ecosystem guidance (pnpm `minimumReleaseAge` as the strongest native
-  option, yarn `enableScripts: false`, Go's structural safety, cargo
-  `--locked`/`cargo-deny`/`cargo-vet`, uv `exclude-newer`), and
-  Renovate/Dependabot cooldown as the universal age gate. `sync-harness.sh`
-  now carries `.npmrc` in its ask-first group.
-
-### Changed
-
-- `/dev` accepts a port (`/dev 5173`): explicit argument > recorded
-  `Dev port:` line in the project CLAUDE.md > stack detection. The first
-  successful run on an explicitly requested port records it as that one-liner
-  (the `Commit policy:` pattern), making it the default for future runs;
-  detected/default ports are never recorded. The port is passed via the dev
-  command's own flag, not by editing config files.
-- README's Getting Started now has two explicit paths: **A** — new project
-  seeded from this repo (detach via `new-project.sh`, then `/init`); **B** —
-  existing codebase adopts the harness via `sync-harness.sh` install mode,
-  with a warning not to copy the whole repo (README/LICENSE/git history would
-  collide). `/init` step 0 recognizes the adopted case (no `.boilerplate-dev`,
-  no `new-project.sh`, real code + history present): nothing to detach, the
-  run is pure gap-filling.
-- Honest stack claim: README now distinguishes the stack-agnostic **harness**
-  from the Node-first **container** and links STACKS.md; `/init` warns when it
-  detects a non-Node stack inside the container instead of scaffolding into a
-  dead end; `init-firewall.sh`'s allowlist is now a commented, grouped
-  `allowed_domains` array (harness / Node / VS Code / additional stacks) noting
-  that edits require a rebuild because the image bakes the script in.
-- README's Dev Container section now states the platform limit up front: dev
-  containers are Linux, so native iOS/macOS work (Xcode, simulators, signing)
-  can't happen inside one — use the `.claude/` harness on the Mac host instead
-  (it's portable; only the container's isolation/firewall is lost).
-- Resolved the TDD-vs-CLAUDE.md contradiction with a **per-project testing
-  policy**, mirroring the commit policy: `Testing policy: on-request |
-  tests-with-features | tdd`, asked once (also by `/init`) and recorded as a
-  CLAUDE.md one-liner. The vendored `test-driven-development` skill now fires
-  only under the `tdd` policy or on explicit request instead of on every
-  feature/bugfix; CLAUDE.md's blanket "don't write new tests unless asked"
-  became the `on-request` option (and this repo's recorded policy).
-  `using-superpowers` was toned down: "invoke a clearly relevant skill before
-  starting, user instructions always win" replaces upstream's "1% chance →
-  ABSOLUTELY MUST invoke before ANY response" dispatch rule, red-flags table,
-  and brainstorm-before-plan-mode push, which kept dragging rigid skills into
-  tasks that hadn't opted in. Both modifications documented in ATTRIBUTION.md.
-- `status-staleness-check.sh` (SessionStart) now has a second, sharper check:
-  `STATUS_DRIFT` fires when In Progress is non-empty **and** commits have landed
-  since STATUS.md was last modified — the signature of "finished but never
-  cleared" — so it flags the very next session instead of waiting out the 7-day
-  staleness window. `save-context.sh` (PreCompact) now *replaces* its previous
-  compaction marker instead of appending, so markers no longer accumulate in
-  STATUS.md.
-- Subagents: `review-via-haiku`/`review-via-sonnet` (byte-identical except the
-  `model:` line) merged into one `review-diff` agent — Haiku by default, with
-  the Agent tool's per-invocation `model` override for a deeper Sonnet pass.
-  New `implement-scoped` agent (Sonnet, override to Haiku for mechanical edits)
-  implements precisely specced, self-contained changes: runs lint/tests on what
-  it touched, returns a diffstat plus what it verified, stops and asks instead
-  of guessing when the spec is ambiguous.
-- Deny list: added the common variants (`rm -fr`, `git push -f`) as free
-  tripwires; dropped `Bash(drop table:*)`, which could never match (SQL goes
-  through a client binary, not a bash prefix — the hook covers it now).
-
-- Project-state commands `/update-status`, `/log`, `/status`, `/backlog` are now
-  **skills** (`.claude/skills/<name>/SKILL.md`) so Claude invokes them itself when
-  a work item starts, completes, or blocks — fixes finished items lingering in
-  STATUS.md because nobody typed the command. Still invocable by name. The
-  `update-status` skill also cleans up PreCompact `<!-- context compacted -->`
-  markers, and CLAUDE.md now ties state upkeep to milestone commits ("a milestone
-  commit isn't complete until STATUS.md/CHANGELOG reflect it").
+## [0.3.0-alpha] - 2026-07-03
 
 ### Added
 
@@ -683,18 +1141,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- `.boilerplate-dev` marker (gitignored, so clones/copies never inherit it)
-  identifies the boilerplate's own dev repo: `first-run-check.sh` stops nagging
-  every session, `scripts/new-project.sh` refuses to detach (it would reset the
-  dev repo's history), and `/init` skips the detach offer and the container
-  rename (the default container name is the first-run detection signal and
-  must keep shipping). Recreate after a fresh clone: `touch .boilerplate-dev`.
-- Stale claim in `.claude/README.md` that the `PreCompact` hook "only does
-  `echo`" — it has run a real save script for a while.
-- The boilerplate's own `.gitignore` was missing the secret-file entries its
-  own security rule and `/init` template mandate (`.env*`, `*.pem`, `*.key`,
-  `credentials.json`, `Thumbs.db`) — found by dry-running `/init` against the
-  repo. Added them.
 - Container-awareness for dev servers/ports: Claude now knows it runs in the
   dev container (new `CLAUDE.md` Runtime note), `/dev` binds `0.0.0.0`, runs the
   server in the background, and surfaces the forwarded URL instead of opening a
@@ -709,19 +1155,6 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- Subagent log: zero-token relic rows are gone. The hook no longer logs
-  interim SubagentStop events (parent polling a still-running agent — no usage
-  data, pure noise), while an *unreadable* transcript still logs as zeros on
-  purpose, since a streak of those is what exposed the 45b06df payload-field
-  regression. `subagent_summary.py --prune` rewrites the log to drop relics
-  from older hook versions (30 removed here); its docstring documents both
-  causes.
-- Subagent log/summary: the misleading `total_tokens` field (really just
-  uncached input + output — it excluded cache reads/writes, the bulk of most
-  runs' volume and ~2/3 of their cost) is renamed to `fresh_tokens`;
-  `subagent_summary.py` reads both names, relabels the column "Fresh", and
-  prints a short explainer of the per-turn cache mechanics and pricing
-  multipliers so the numbers can't be misread as totals.
 - `subagent_summary.py` now reports all-time totals instead of a `--last`/`--all`
   windowed view (dropped both flags): the by-model, by-agent-type, and grand
   totals always cover every logged session. Added a "Last N individual

@@ -555,7 +555,8 @@ prune` / a Docker Desktop reset / a `devcontainerId` change wipes it. Memory
   several of these containers run in parallel without colliding. The host
   port is **not readable from inside the container** (no docker socket), so
   Claude must never announce one — "it's up on 3000" was wrong whenever the
-  host had 3000 taken. How the host side is found depends on the path:
+  host had 3000 taken. The one exception is a pair in `AGENT_SANDBOX_PORTS`
+  (below). How the host side is found depends on the path:
   - *VS Code:* no `forwardPorts` pinned, so the editor **auto-forwards each
     container port to a free host port**. The bridge is `$BROWSER`: VS Code
     sets it to its `code --openExternal` helper, and `"$BROWSER"
@@ -565,8 +566,11 @@ prune` / a Docker Desktop reset / a `devcontainerId` change wipes it. Memory
     host side.
   - *`agent-sandbox.zsh`:* nothing forwards automatically. A port is published only
     if `.devcontainer/agent-sandbox-ports` lists it (edited on the host, applied by
-    `agent-sandbox-recreate`), on `127.0.0.1` with an ephemeral host port. `$BROWSER`
-    is unset, so `/dev` prints the container port and
+    `agent-sandbox-recreate`), on `127.0.0.1`. A `<host>:<container>` line is a
+    fixed host port, passed in as `AGENT_SANDBOX_PORTS="24310:24310 …"`: Docker
+    either publishes exactly that port or the container does not start, so
+    the URL can be stated. A bare port gets an ephemeral host port. `$BROWSER`
+    is unset, so for those `/dev` prints the container port and
     `docker port $AGENT_SANDBOX_CONTAINER_NAME <port>` for the user to run on the
     host (`agent-sandbox-ports` does the same).
   `open`/`xdg-open` don't work in either.

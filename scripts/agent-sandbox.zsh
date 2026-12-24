@@ -1,7 +1,7 @@
 # agent-sandbox.zsh: run Claude Code in a per-project Docker container — plain Docker
 # from the host, no devcontainer CLI, no VS Code attach.
 #
-# AGENT_SANDBOX_VERSION=1.7.2
+# AGENT_SANDBOX_VERSION=1.8.3
 #
 # Source this from ~/.zshrc (`scripts/sync-harness.sh --install-shell` copies
 # it to ~/.config/zsh/agent-sandbox.zsh and prints the line). Keep the installed copy
@@ -32,6 +32,11 @@
 #   agent-sandbox-stop [dir]          stop the container (sign-in and history
 #                                     are kept)
 #   agent-sandbox-ports [dir]         host ports published for the container
+#   agent-sandbox-ports --suggest [dir]
+#                                     reserve a free block of ten host ports
+#                                     (comments in .devcontainer/
+#                                     agent-sandbox-ports), then ask whether
+#                                     to publish the first one
 #   agent-sandbox-check [-q] [dir]    the host-side checks alone, no Docker:
 #                                     commondir redirect, unlisted nested
 #                                     repositories (exit 1), unfinished
@@ -80,8 +85,12 @@
 #     `docker port` hints
 #   - NET_ADMIN/NET_RAW for the firewall; never --privileged, --network host,
 #     the Docker socket, ~/.ssh, SSH_AUTH_SOCK or any other host path
-#   - ports listed in .devcontainer/agent-sandbox-ports, published on 127.0.0.1 with
-#     an ephemeral host port (`agent-sandbox-ports` shows the mapping)
+#   - ports listed in .devcontainer/agent-sandbox-ports, published on 127.0.0.1:
+#     `<host>:<container>` always on that host port, a bare `<container>` on
+#     one Docker picks at each start (`agent-sandbox-ports` shows the mapping).
+#     Fixed pairs are passed in as AGENT_SANDBOX_PORTS="24310:24310 …", so the
+#     agent can print the real URL. A fixed port that is taken stops the start
+#     with the holder's name; it never moves to another port by itself.
 #
 # Labels: the image carries a sha256 of the .devcontainer directory at build
 # time (agent-sandbox.devcontainer-sha256 — `agent-sandbox` warns when it no longer matches),
@@ -221,12 +230,14 @@ _agent_sandbox_build_version_args() {
   fi
 }
 
-# .devcontainer/agent-sandbox-ports → `-p 127.0.0.1::<port>` pairs, one token per
-# line. One bad line rejects the whole file (and the create). The file sits
-# under the read-only mount, so only the host side can change it.
-_agent_sandbox_port_args() {
+# Entries of .devcontainer/agent-sandbox-ports, one per line, normalized to
+# `<host>:<container>` (fixed) or `:<container>` (Docker picks the host port).
+# One bad line rejects the whole file. The file sits under the read-only
+# mount, so only the host side can change it.
+_agent_sandbox_port_entries() {
   emulate -L zsh
-  local dir=$(_agent_sandbox_dir "$1") f line n=0
+  local dir=$(_agent_sandbox_dir "$1") f line h c n=0
+  local -a out hosts
   f=$dir/.devcontainer/agent-sandbox-ports
   [[ -f $f ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
@@ -234,13 +245,245 @@ _agent_sandbox_port_args() {
     line=${line%%#*}
     line=${line//[[:space:]]/}
     [[ -z $line ]] && continue
-    if [[ $line != <1-65535> ]]; then
-      print -u2 "agent-sandbox: $f:$n: not a port (1-65535): '$line' — fix the file; no ports published"
+    if [[ $line == <1-65535>:<1-65535> ]]; then
+      h=$(( 10#${line%:*} )) c=$(( 10#${line#*:} ))
+      if (( ${hosts[(Ie)$h]} )); then
+        print -u2 "agent-sandbox: $f:$n: host port $h is listed twice — fix the file; no ports published"
+        return 1
+      fi
+      hosts+=($h) out+=("$h:$c")
+    elif [[ $line == <1-65535> ]]; then
+      out+=(":$(( 10#$line ))")
+    else
+      print -u2 "agent-sandbox: $f:$n: not a port (1-65535) or <host>:<container> pair: '$line' — fix the file; no ports published"
       return 1
     fi
-    print -r -- "-p"
-    print -r -- "127.0.0.1::$line"
   done < "$f"
+  (( $#out )) && print -rl -- $out
+  return 0
+}
+
+# Published TCP ports of every container, stopped ones included, one
+# `<name>|<running: true/false>|<host port>` per line. Returns 1 when Docker
+# cannot be asked. NetworkSettings adds the ports Docker picked itself.
+_agent_sandbox_port_bindings() {
+  emulate -L zsh
+  local ids out line
+  local -a f
+  ids=$(docker ps -aq 2>/dev/null) || return 1
+  [[ -n $ids ]] || return 0
+  # A container removed since `ps` makes inspect fail but not lose the rest.
+  out=$(docker container inspect -f '{{$n := .Name}}{{$r := .State.Running}}{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{printf "%s|%v|%v|%s\n" $n $r $p .HostPort}}{{end}}{{end}}{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{printf "%s|%v|%v|%s\n" $n $r $p .HostPort}}{{end}}{{end}}' ${(f)ids} 2>/dev/null)
+  for line in ${(fu)out}; do
+    f=("${(@s:|:)line}")
+    [[ ${f[3]} == */tcp && ${f[4]} == <1-65535> ]] && print -r -- "${f[1]#/}|${f[2]}|${f[4]}"
+  done
+  return 0
+}
+
+# 0 when something on this machine accepts connections on 127.0.0.1:$1.
+_agent_sandbox_port_answers() {
+  emulate -L zsh
+  local REPLY
+  zmodload zsh/net/tcp 2>/dev/null || return 1
+  ztcp 127.0.0.1 "$1" 2>/dev/null || return 1
+  ztcp -c "$REPLY" 2>/dev/null
+  return 0
+}
+
+# Fixed host ports must be free before a container is created or started.
+# $1 = dir, $2 = container name, $3 = file (ports the next create reads) or
+# container (ports the existing container was created with), $4 = the [dir]
+# argument as typed. A running holder refuses; a stopped container with the
+# same port is only a warning. The container's own ports never count.
+_agent_sandbox_check_ports() {
+  emulate -L zsh
+  local dir=$1 name=$2 from=$3 arg=$4 entries bindings line p holder own bad=0
+  local -a want stopped f
+  if [[ $from == file ]]; then
+    entries=$(_agent_sandbox_port_entries "$dir") || return 1
+    for line in ${(f)entries}; do [[ $line == :* ]] || want+=(${line%:*}); done
+    (( $#want )) || return 0
+  fi
+  bindings=$(_agent_sandbox_port_bindings)
+  if [[ $from == container ]]; then
+    for line in ${(f)bindings}; do [[ $line == "$name|"* ]] && want+=(${line##*|}); done
+  fi
+  for p in ${(u)want}; do
+    holder="" own=0 stopped=()
+    for line in ${(f)bindings}; do
+      f=("${(@s:|:)line}")
+      [[ ${f[3]} == $p ]] || continue
+      if [[ ${f[1]} == $name ]]; then [[ ${f[2]} == true ]] && own=1
+      elif [[ ${f[2]} == true ]]; then holder="container ${f[1]}"
+      else stopped+=(${f[1]})
+      fi
+    done
+    if [[ -z $holder ]] && (( ! own )) && _agent_sandbox_port_answers $p; then
+      holder=$(lsof -nP -iTCP:$p -sTCP:LISTEN -Fc 2>/dev/null | sed -n 's/^c//p' | head -n 1)
+      holder="another program on this machine${holder:+ ($holder)}"
+    fi
+    if [[ -n $holder ]]; then
+      bad=1
+      print -u2 "agent-sandbox: host port $p is in use by $holder"
+    elif (( $#stopped )); then
+      print -u2 "agent-sandbox: note: host port $p is also set for the stopped container ${(j:, :)${(u)stopped}}; only one of them can run at a time"
+    fi
+  done
+  (( bad )) || return 0
+  print -u2 "agent-sandbox: stop what holds it, or change the port in $dir/.devcontainer/agent-sandbox-ports"
+  [[ $from == container ]] && print -u2 "agent-sandbox: and run agent-sandbox-recreate${arg:+ $arg} (a container keeps the ports it was created with)"
+  return 1
+}
+
+# `agent-sandbox-ports --suggest`, two separate questions: reserve ten
+# consecutive host ports for the project (written as comments, publishes
+# nothing), then publish the first one. Publishing lets the host's browser
+# open whatever the agent serves, so that question always defaults to No.
+# $1 = dir, $2 = what Enter means for the reservation (y|n); end of input
+# always means no. A block reserved earlier is reused.
+# Range 20000-29999: above the usual dev-server and database ports, below
+# the ports the OS hands out itself (Linux from 32768, macOS from 49152).
+_agent_sandbox_suggest_ports() {
+  emulate -L zsh
+  local dir=$(_agent_sandbox_dir "$1") default=${2:-n} f entries bindings line reply text
+  local base="" p start try free checked=1 hint='[y/N/first port of another block]'
+  local -A used
+  [[ $default == y ]] && hint='[Y/n/first port of another block]'
+  f=$dir/.devcontainer/agent-sandbox-ports
+  if [[ ! -d $dir/.devcontainer ]]; then
+    print -u2 "agent-sandbox: $dir has no .devcontainer"
+    return 1
+  fi
+  if [[ -L $f ]]; then
+    print -u2 "agent-sandbox: $f is a symlink; not writing through it"
+    return 1
+  fi
+  entries=$(_agent_sandbox_port_entries "$dir") || return 1
+  if [[ -n $entries ]]; then
+    print "agent-sandbox: $f already lists ports; left as it is"
+    return 0
+  fi
+
+  [[ -f $f ]] && line=$(grep -m1 -E '^# Host ports [0-9]+-[0-9]+ are reserved' "$f")
+  if [[ -n $line ]]; then
+    base=${${line#\# Host ports }%%-*}
+    print -u2 "agent-sandbox: host ports $base-$(( base + 9 )) are already reserved for this project, none published"
+  else
+    _agent_sandbox_reserve_ports || return
+    [[ -n $base ]] || return 0
+  fi
+
+  print -u2 "agent-sandbox: publishing makes the port reachable from this machine only (127.0.0.1), not the network;"
+  print -u2 "agent-sandbox: your browser can then open whatever the agent serves there."
+  print -nu2 "agent-sandbox: publish localhost:$base now? [y/N] "
+  read -r reply || reply=n
+  [[ -t 0 ]] || print -u2
+  if [[ $reply != [yY]* ]]; then
+    print "agent-sandbox: nothing published. To do it later, uncomment a line in $f or run --suggest again"
+    return 0
+  fi
+  text=$'\n'$(<"$f")$'\n'
+  local off=$'\n'"# $base:$base"$'\n' on=$'\n'"$base:$base"$'\n'
+  if [[ $text == *"$off"* ]]; then text=${text/"$off"/"$on"}; else text+=${on#$'\n'}; fi
+  text=${${text#$'\n'}%$'\n'}
+  print -r -- "$text" > "$f" || { print -u2 "agent-sandbox: cannot write $f"; return 1 }
+  print "agent-sandbox: $base:$base is now active in $f"
+  print "agent-sandbox: start the dev server on 0.0.0.0:$base in the container; it is at http://localhost:$base on this machine"
+  if docker container inspect "$(_agent_sandbox_name "$dir")" >/dev/null 2>&1; then
+    print -u2 "agent-sandbox: NOT ACTIVE YET: a container keeps the ports it was created with, and yours already exists."
+    _agent_sandbox_offer_recreate "$1"
+  fi
+  return 0
+}
+
+# Asks whether to recreate the container now (default No). $1 = the [dir]
+# argument as typed. Returns 0 when it was recreated.
+_agent_sandbox_offer_recreate() {
+  emulate -L zsh
+  local reply
+  print -nu2 "agent-sandbox: recreate it now? Ends what runs in it; sign-in and conversations are kept. [y/N] "
+  read -r reply || reply=n
+  [[ -t 0 ]] || print -u2
+  if [[ $reply == [yY]* ]]; then agent-sandbox-recreate "$@"; return; fi
+  print -u2 "agent-sandbox: later: agent-sandbox-recreate${1:+ ${(q-)1}}"
+  return 1
+}
+
+# Compares the ports file with the ports the existing container was created
+# with. Prints what differs and returns 1; 0 when they match (or the file is
+# invalid, which the next create reports). $1 = dir, $2 = container name.
+_agent_sandbox_ports_current() {
+  emulate -L zsh
+  local out
+  local -a want have missing extra
+  out=$(_agent_sandbox_port_entries "$1" 2>/dev/null) || return 0
+  want=(${(f)out})
+  out=$(docker container inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{printf "%s:%v\n" .HostPort $p}}{{end}}{{end}}' "$2" 2>/dev/null) || return 0
+  have=(${${(f)out}%/tcp})
+  have=(${have/#0:/:})
+  missing=(${want:|have}) extra=(${have:|want})
+  (( $#missing + $#extra )) || return 0
+  (( $#missing )) && print -u2 "agent-sandbox: in the ports file but NOT ACTIVE in the container: ${(j:, :)${missing#:}}"
+  (( $#extra )) && print -u2 "agent-sandbox: no longer in the ports file but STILL PUBLISHED: ${(j:, :)${extra#:}}"
+  print -u2 "agent-sandbox: a container keeps the ports it was created with; changes need agent-sandbox-recreate."
+  return 1
+}
+
+# First question of --suggest. Uses the caller's locals (f, default, hint,
+# used, …) and leaves base set when a block was written, empty when declined.
+_agent_sandbox_reserve_ports() {
+  emulate -L zsh
+  # Well-known ports inside the range: Syncthing, Vite HMR, Synergy,
+  # Minecraft, RabbitMQ, CockroachDB, Redis Sentinel, Steam, MongoDB, RethinkDB.
+  for p in 22000 24678 24800 25565 25672 26257 26379 27015 27017 27018 27019 28015; do used[$p]="a well-known service"; done
+  bindings=$(_agent_sandbox_port_bindings) || checked=0
+  for line in ${(f)bindings}; do used[${line##*|}]="container ${line%%|*}"; done
+
+  # Random start, then block by block, so a free one is always found.
+  start=$RANDOM
+  for (( try = 0; try < 1000; try++ )); do
+    base=$(( 20000 + (start + try) % 1000 * 10 )) free=1
+    for (( p = base; p < base + 10; p++ )); do
+      if [[ -n ${used[$p]} ]] || _agent_sandbox_port_answers $p; then free=0; break; fi
+    done
+    (( free )) && break
+  done
+  if (( ! free )); then
+    print -u2 "agent-sandbox: found no free block of ten ports in 20000-29999"
+    return 1
+  fi
+
+  if (( checked )); then
+    print -u2 "agent-sandbox: suggested host ports for this project: $base-$(( base + 9 )) (used by no existing container)"
+  else
+    print -u2 "agent-sandbox: suggested host ports for this project: $base-$(( base + 9 )) (Docker is not reachable, so NOT checked against other containers)"
+  fi
+  while true; do
+    print -nu2 "agent-sandbox: reserve $base-$(( base + 9 ))? Written as comments, publishes nothing. $hint "
+    read -r reply || reply=n
+    [[ -t 0 ]] || print -u2
+    case ${reply:-$default} in
+      [yY]|[yY][eE][sS]) break ;;
+      [nN]|[nN][oO]) print "agent-sandbox: no ports reserved"; base=""; return 0 ;;
+      <1024-65526>)
+        start=$(( 10#$reply )) free=1
+        for (( p = start; p < start + 10; p++ )); do
+          if [[ -n ${used[$p]} ]]; then print -u2 "agent-sandbox: $p is used by ${used[$p]}"; free=0; break
+          elif _agent_sandbox_port_answers $p; then print -u2 "agent-sandbox: $p is in use on this machine"; free=0; break
+          fi
+        done
+        (( free )) && { base=$start; break } ;;
+      *) print -u2 "agent-sandbox: answer y, n or a port from 1024 to 65526" ;;
+    esac
+  done
+  {
+    [[ -s $f ]] && print
+    print -r -- "# Host ports $base-$(( base + 9 )) are reserved for this project (agent-sandbox-ports --suggest)."
+    print -r -- "# Uncommenting a line publishes that port on 127.0.0.1 at the next agent-sandbox-recreate."
+    for (( p = base; p < base + 10; p++ )); do print -r -- "# $p:$p"; done
+  } >> "$f" || { print -u2 "agent-sandbox: cannot write $f"; return 1 }
+  print "agent-sandbox: reserved $base-$(( base + 9 )) as comments in $f"
 }
 
 # Per-project host state, outside anything the agent can write.
@@ -429,7 +672,7 @@ _agent_sandbox_build() {
 _agent_sandbox_create() {
   emulate -L zsh
   local dir=$(_agent_sandbox_dir "$1") name=$(_agent_sandbox_name "$1") mode=${2:-normal}
-  local flags out gn ge
+  local flags out gn ge m
   local -a mounts ports env_args
 
   if [[ $mode == setup ]]; then
@@ -453,14 +696,18 @@ _agent_sandbox_create() {
     # each (core.fsmonitor included). Mount every existing one read-only;
     # a submodule added inside is covered from the next agent-sandbox-recreate on
     # (and its .git file must be listed in agent-sandbox-nested-repos anyway).
-    local m
     for m in "$dir"/.git/modules/**/config(N.); do
       mounts+=(--mount "type=bind,src=$m,dst=/workspace/${m#$dir/},readonly")
     done
   fi
 
-  out=$(_agent_sandbox_port_args "$dir") || return 1
-  ports=(${(f)out})
+  out=$(_agent_sandbox_port_entries "$dir") || return 1
+  local -a fixed
+  for m in ${(f)out}; do
+    ports+=(-p "127.0.0.1:$m")
+    [[ $m == :* ]] || fixed+=($m)
+  done
+  (( $#fixed )) && env_args+=(-e "AGENT_SANDBOX_PORTS=$fixed")
 
   # No .gitconfig is copied in (that was the VS Code attach), so pass the
   # identity. Only when set on the host.
@@ -531,6 +778,56 @@ _agent_sandbox_changed_since_build() {
   [[ $built != $now ]]
 }
 
+# Reads `diff -u` output (one or more files) and prints it easy to scan: a
+# header per file with its +/- counts, line numbers, a solid green/red marker
+# in front of each changed line, unchanged lines dimmed. Colour only when
+# stderr is a terminal and NO_COLOR is unset. $1 = path prefix to drop from
+# file names. Control characters show as "?": the content under review may be
+# the agent's, and escape sequences could hide a line from the reviewer.
+# The awk program is the same as in sync-harness.sh's show_diff.
+_agent_sandbox_render_diff() {
+  emulate -L zsh
+  local b d c g r v o
+  if [[ -t 2 && -z $NO_COLOR && ${TERM:-dumb} != dumb ]]; then
+    b=$'\e[1m' d=$'\e[2m' c=$'\e[36m' g=$'\e[32m' r=$'\e[31m' v=$'\e[7m' o=$'\e[0m'
+  fi
+  LC_ALL=C tr '\000-\010\013-\037\177' '?' | DIFF_NAMES=1 DIFF_STRIP=$1 awk -v b="$b" -v d="$d" -v c="$c" -v g="$g" -v r="$r" -v v="$v" -v o="$o" '
+    function flush() {
+      if (name != "" && ENVIRON["DIFF_NAMES"] != "") {
+        printf "\n%s━━━ %s%s  %s+%d%s %s-%d%s%s\n", b, name, o, g, add, o, r, del, o, what
+      }
+      printf "%s", buf; buf = name = what = ""; add = del = 0
+    }
+    function row(num, mark, c, t) {
+      buf = buf sprintf("%s%5d%s %s %s %s %s%s%s\n", d, num, o, (c == "" ? "" : c v), mark, o, (c == "" ? d : c), t, o)
+    }
+    oldn > 0 || newn > 0 {
+      m = substr($0, 1, 1); t = substr($0, 2)
+      if (m == "+") { newn--; add++; row(nl++, "+", g, t) }
+      else if (m == "-") { oldn--; del++; row(ol++, "-", r, t) }
+      else if (m != "\\") { oldn--; newn--; ol++; row(nl++, " ", "", t) }
+      next
+    }
+    /^\\/ { buf = buf "          " d "(no newline at end of file)" o "\n"; next }
+    /^diff / { flush(); next }
+    /^--- / { flush(); next }
+    /^\+\+\+ / {
+      name = substr($0, 5); sub(/\t.*/, "", name); s = ENVIRON["DIFF_STRIP"]
+      if (s != "" && index(name, s) == 1) name = substr(name, length(s) + 1)
+      next
+    }
+    /^@@ / {
+      n = split(substr($2, 2), x, ","); ol = x[1]; oldn = n > 1 ? x[2] : 1
+      n = split(substr($3, 2), x, ","); nl = x[1]; newn = n > 1 ? x[2] : 1
+      if (oldn == 0 && ol == 0) what = "  (new file)"
+      if (newn == 0 && nl == 0) what = "  (deleted or empty)"
+      buf = buf c "      ── line " (nl ? nl : 1) " ──" o "\n"
+      next
+    }
+    { flush(); print b $0 o }
+    END { flush() }'
+}
+
 # What a rebuild or recreate would pick up that no human has reviewed:
 # .devcontainer versus the last build's copy, .git/config and .git/hooks
 # versus the pre-setup copies, nested repositories, a commondir redirect.
@@ -547,7 +844,9 @@ _agent_sandbox_review_gate() {
     print -u2 "agent-sandbox: .devcontainer differs from the image's last build — the $action uses whatever is in there."
     if [[ -d $state/devcontainer ]]; then
       print -u2 "agent-sandbox: changes since that build (last build → now):"
-      diff -ru "$state/devcontainer" "$dir/.devcontainer" 2>&1 | sed 's/^/agent-sandbox:   /' >&2
+      # -N: a file added since then is shown in full, not just named.
+      diff -ruN "$state/devcontainer" "$dir/.devcontainer" 2>&1 | _agent_sandbox_render_diff "$dir/" >&2
+      print -u2
     else
       print -u2 "agent-sandbox: (no build copy in $state — the image was built outside agent-sandbox; compare by hand before answering)"
     fi
@@ -555,12 +854,14 @@ _agent_sandbox_review_gate() {
 
   if [[ -f $state/setup-git-config || -d $state/setup-git-hooks ]]; then
     out=""
-    [[ -f $state/setup-git-config ]] && out+=$(diff -u "$state/setup-git-config" "$dir/.git/config" 2>&1)
-    [[ -d $state/setup-git-hooks ]] && out+=$(diff -ru "$state/setup-git-hooks" "$dir/.git/hooks" 2>&1)
+    [[ -f $state/setup-git-config ]] && out+=$(diff -u "$state/setup-git-config" "$dir/.git/config" 2>&1)$'\n'
+    [[ -d $state/setup-git-hooks ]] && out+=$(diff -ruN "$state/setup-git-hooks" "$dir/.git/hooks" 2>&1)
+    out=${out##$'\n'}
     if [[ -n $out ]]; then
       ask=1
       print -u2 "agent-sandbox: .git/config or .git/hooks changed while a setup container existed (before setup → now):"
-      print -u2 -r -- "$out" | sed 's/^/agent-sandbox:   /' >&2
+      print -r -- "$out" | _agent_sandbox_render_diff "$dir/" >&2
+      print -u2
       print -u2 "agent-sandbox: the host's git runs what these name (core.fsmonitor, core.hooksPath, hooks)."
     fi
   fi
@@ -723,6 +1024,11 @@ agent-sandbox() {
   _agent_sandbox_check_nested_repos "$dir" || return 1
   [[ $mode == setup ]] && _agent_sandbox_setup_banner
 
+  # A new container takes its ports from the file: check before a long build.
+  if ! docker container inspect "$name" >/dev/null 2>&1; then
+    _agent_sandbox_check_ports "$dir" "$name" file "$1" || return 1
+  fi
+
   # Build / create / start only what's missing, so manual steps are fine.
   docker image inspect "$name" >/dev/null 2>&1 || _agent_sandbox_build "$dir" || return 1
 
@@ -740,17 +1046,25 @@ agent-sandbox() {
         print -u2 "agent-sandbox: $name is a running normal-mode container — agent-sandbox-stop${1:+ $1} first, then agent-sandbox --setup${1:+ $1} again"
         return 1
       fi
+      _agent_sandbox_check_ports "$dir" "$name" file "$1" || return 1
       print "agent-sandbox: replacing the stopped normal-mode container $name with a setup-mode one (volumes are kept)"
       docker rm -f "$name" >/dev/null || return 1
       _agent_sandbox_snapshot_git "$dir" "$name"
       _agent_sandbox_create "$dir" setup || return 1
+    elif [[ $mode == normal ]] && ! _agent_sandbox_ports_current "$dir" "$name"; then
+      # A question, not a warning: attaching to tmux clears the screen.
+      _agent_sandbox_offer_recreate ${1:+"$1"}
+      docker container inspect "$name" >/dev/null 2>&1 || return 1   # recreate failed halfway
     fi
   else
     [[ $mode == setup ]] && _agent_sandbox_snapshot_git "$dir" "$name"
     _agent_sandbox_create "$dir" "$mode" || return 1
   fi
 
-  _agent_sandbox_running "$name" || docker start "$name" >/dev/null || return 1
+  if ! _agent_sandbox_running "$name"; then
+    _agent_sandbox_check_ports "$dir" "$name" container "$1" || return 1
+    docker start "$name" >/dev/null || return 1
+  fi
 
   # Setup mode has no read-only mounts by design; it warns on its own.
   if [[ $mode == normal ]]; then
@@ -803,6 +1117,7 @@ agent-sandbox-rebuild() {
   if docker container inspect "$name" >/dev/null 2>&1; then
     _agent_sandbox_check_workspace "$dir" "$name" || return 1
   fi
+  _agent_sandbox_check_ports "$dir" "$name" file "$1" || return 1
   _agent_sandbox_review_gate "$dir" "$name" rebuild || return 1
   _agent_sandbox_confirm_no_live_session "$name" rebuild || return 1
   # --no-cache: otherwise the cached layer keeps the old Claude Code ("latest" at first build)
@@ -825,6 +1140,7 @@ agent-sandbox-recreate() {
   fi
   # The new container reads CLAUDE_SHORTCUT_FLAGS and agent-sandbox-ports from
   # .devcontainer, which a setup-mode agent could have edited.
+  _agent_sandbox_check_ports "$dir" "$name" file "$1" || return 1
   _agent_sandbox_review_gate "$dir" "$name" recreate || return 1
   _agent_sandbox_confirm_no_live_session "$name" recreate || return 1
   docker rm -f "$name" >/dev/null 2>&1
@@ -952,4 +1268,17 @@ if (( ! $+functions[git] )) || [[ $functions[git] == *AGENT_SANDBOX_GIT_INIT_GUA
 fi
 
 agent-sandbox-stop()  { emulate -L zsh; docker stop "$(_agent_sandbox_name "$1")" >/dev/null }
-agent-sandbox-ports() { emulate -L zsh; docker port "$(_agent_sandbox_name "$1")" }
+agent-sandbox-ports() {
+  emulate -L zsh
+  local suggest=0 default=n
+  while [[ $1 == --* ]]; do
+    case $1 in
+      --suggest) suggest=1 ;;
+      --default-yes) default=y ;;   # for sync-harness.sh installs: Enter means yes
+      *) print -u2 "agent-sandbox-ports: unknown option $1 (known: --suggest)"; return 2 ;;
+    esac
+    shift
+  done
+  if (( suggest )); then _agent_sandbox_suggest_ports "$1" $default; return; fi
+  docker port "$(_agent_sandbox_name "$1")"
+}

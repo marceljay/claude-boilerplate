@@ -1,9 +1,14 @@
-# Ports scripts/agent-sandbox.zsh publishes for this project's container — one
-# container port per line, 1-65535; `#` starts a comment. Each becomes
-# `-p 127.0.0.1::<port>`: reachable from the host only (loopback), on an
-# EPHEMERAL host port so several containers never collide. `agent-sandbox-ports`
-# (or `docker port <container> <port>`) shows the mapping. Changes apply at
-# the next agent-sandbox-recreate / agent-sandbox-rebuild. One invalid line rejects the file.
+# Ports scripts/agent-sandbox.zsh publishes for this project's container, one
+# per line, 1-65535; `#` starts a comment. Always on 127.0.0.1, so reachable
+# from the host only.
+#   24310:24310   <host>:<container>, fixed: always http://localhost:24310.
+#                 If the port is taken, agent-sandbox names the holder and
+#                 does not start.
+#   5173          Docker picks a free host port at each start;
+#                 `agent-sandbox-ports` shows it.
+# `agent-sandbox-ports --suggest` picks a free fixed port and writes it here.
+# Changes apply at the next agent-sandbox-recreate / agent-sandbox-rebuild.
+# One invalid line rejects the file.
 #
 # This file is read on the HOST and sits under the read-only .devcontainer
 # mount, so the agent can't publish ports for itself. Per-project:

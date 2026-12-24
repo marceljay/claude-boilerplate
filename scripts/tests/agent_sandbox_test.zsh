@@ -25,6 +25,7 @@ S="$AGENT_SANDBOX_STUB_STATE"
 printf '%s\n' "$*" >> "$S/log"
 sub="$1"; shift || true
 case "$sub" in
+  ps) [ ! -e "$S/ps_fail" ] || exit 1; [ ! -e "$S/bindings" ] || echo id1 ;;
   image)
     shift   # inspect
     if [ "${1:-}" = -f ]; then
@@ -39,6 +40,7 @@ case "$sub" in
   container)
     shift   # inspect
     if [ "${1:-}" = -f ]; then
+      case "$2" in *.Name*PortBindings*) cat "$S/bindings"; exit ;; *PortBindings*) cat "$S/own_ports" 2>/dev/null; exit 0 ;; esac
       [ -e "$S/container" ] || exit 1
       case "$2" in
         *State.Running*) if [ -e "$S/running" ]; then echo true; else echo false; fi ;;
@@ -161,7 +163,7 @@ actions() {
 logline() { grep -m1 -- "^$1 " "$AGENT_SANDBOX_STUB_STATE/log" }
 run_agent() {   # runs "$@" capturing rc, stderr
   err=$tmp/err; : > "$err"
-  "$@" 2>"$err" >/dev/null
+  "$@" 2>"$err" >/dev/null </dev/null
   rc=$?
   stderr=$(<"$err")
 }
@@ -356,6 +358,152 @@ printf '80a\n' > "$proj/.devcontainer/agent-sandbox-ports"
 reset_state image has_tmux
 run_agent agent-sandbox "$proj"
 assert_eq "agent-sandbox-ports: non-numeric line rejected" 1 $rc
+
+ports_file="$proj/.devcontainer/agent-sandbox-ports"
+bindings() { print -rl -- "$@" > "$AGENT_SANDBOX_STUB_STATE/bindings" }   # name|running|port/proto|host port
+printf '24310:3000 # app\n5173\n24311:24311\n' > "$ports_file"
+reset_state image has_tmux
+run_agent agent-sandbox "$proj"
+run_line=$(logline run)
+assert_has "fixed port published on that host port" "$run_line" "-p 127.0.0.1:24310:3000"
+assert_has "  bare port beside it stays ephemeral" "$run_line" "-p 127.0.0.1::5173"
+assert_has "  only fixed pairs in AGENT_SANDBOX_PORTS" "$run_line" "-e AGENT_SANDBOX_PORTS=24310:3000 24311:24311 "
+printf '3000\n' > "$ports_file"
+reset_state image has_tmux
+run_agent agent-sandbox "$proj"
+assert_not_has "no fixed port → no AGENT_SANDBOX_PORTS" "$(logline run)" "AGENT_SANDBOX_PORTS"
+for l in '24310:' ':3000' '0:3000' '24310:70000' '1:2:3' '0.0.0.0:1:2'; do
+  print -r -- "$l" > "$ports_file"
+  _agent_sandbox_port_entries "$proj" >/dev/null 2>&1 && bad "port line '$l' rejected" || ok "port line '$l' rejected"
+done
+printf '24310:1\n24310:2\n' > "$ports_file"
+_agent_sandbox_port_entries "$proj" >/dev/null 2>&1 && bad "duplicate host port rejected" || ok "duplicate host port rejected"
+
+printf '24310:24310\n' > "$ports_file"
+reset_state has_tmux
+bindings '/claude-other|true|24310/tcp|24310'
+run_agent agent-sandbox "$proj"
+assert_eq "port held by a running container → refused before the build" "" "$(actions)"
+assert_eq "  exit 1" 1 $rc
+assert_has "  names the holder" "$stderr" "24310 is in use by container claude-other"
+reset_state image has_tmux
+bindings '/claude-other|false|24310/tcp|24310' '/x|true|24310/udp|24310' '/y|true|80/tcp|'
+run_agent agent-sandbox "$proj"
+assert_eq "stopped container, udp and empty bindings do not block" "run firewall tmux" "$(actions)"
+assert_has "  the stopped one is named" "$stderr" "stopped container claude-other"
+reset_state image container has_tmux
+bindings '/claude-my-proj|false|80/tcp|24310' '/claude-other|true|80/tcp|24310'
+run_agent agent-sandbox "$proj"
+assert_eq "existing container, its port is taken → not started" "" "$(actions)"
+assert_has "  points to recreate" "$stderr" "agent-sandbox-recreate"
+reset_state image container running iptables_drop has_tmux
+bindings '/claude-my-proj|true|80/tcp|24310' '/claude-other|true|80/tcp|24310'
+run_agent agent-sandbox-recreate "$proj"
+assert_eq "recreate refused before the container is removed" "" "$(actions)"
+run_agent agent-sandbox-rebuild "$proj"
+assert_eq "rebuild refused before the build" "" "$(actions)"
+
+# A real listener on a free loopback port.
+zmodload zsh/net/tcp
+for lp in {24991..24999}; do ztcp -l $lp 2>/dev/null && break; done; lfd=$REPLY
+print "$lp:$lp" > "$ports_file"
+reset_state image has_tmux
+run_agent agent-sandbox "$proj"
+assert_has "port held by a program outside Docker → refused" "$stderr" "$lp is in use by another program"
+assert_eq "  nothing created" "" "$(actions)"
+ztcp -c $lfd
+_agent_sandbox_port_answers $lp && bad "closed port does not answer" || ok "closed port does not answer"
+# From here on simulated: zsh's listener has a one-connection queue, so
+# probing it repeatedly would block.
+functions[_port_answers_real]=$functions[_agent_sandbox_port_answers]
+_agent_sandbox_port_answers() { [[ $1 == $lp ]] }
+reset_state image container running iptables_drop has_tmux
+bindings "/claude-my-proj|true|$lp/tcp|$lp"
+_agent_sandbox_check_ports "$proj" claude-my-proj file "" 2>/dev/null && ok "the container's own running port is no conflict" || bad "the container's own running port is no conflict"
+
+print "ports file differs from the existing container"
+own_ports() { print -rl -- "$@" > "$AGENT_SANDBOX_STUB_STATE/own_ports" }
+printf '24310:3000\n5173\n' > "$ports_file"
+reset_state image container running iptables_drop has_tmux
+own_ports '24310:3000/tcp' ':5173/tcp'
+run_agent agent-sandbox "$proj"
+assert_not_has "same ports → no question" "$stderr" "recreate it now"
+own_ports ':5173/tcp' ':8080/tcp'
+run_agent agent-sandbox "$proj"
+assert_has "added port is named" "$stderr" "NOT ACTIVE in the container: 24310:3000"
+assert_has "  removed port is named" "$stderr" "STILL PUBLISHED: 8080"
+assert_eq "  end of input → attaches to the old container" "tmux tmux" "$(actions)"
+reset_state image container running iptables_drop has_tmux
+own_ports ':5173/tcp'
+_agent_sandbox_devcontainer_hash "$proj" > "$AGENT_SANDBOX_STUB_STATE/image_hash"
+print y | agent-sandbox "$proj" >/dev/null 2>&1
+assert_eq "answer y → recreated, then attached" "rm run firewall tmux" "$(actions)"
+
+print "agent-sandbox-ports --suggest"
+template='# comment\n# 3000\n'
+suggest() {   # $1 = stdin, rest = options
+  local input=$1; shift
+  printf $template > "$ports_file"
+  out=$(printf "$input" | agent-sandbox-ports --suggest "$@" "$proj" 2>&1); rc=$?
+}
+reset_state image
+suggest 'n\n'
+assert_eq "answer n → file unchanged" "$(printf $template)" "$(<$ports_file)"
+suggest ''
+assert_eq "end of input → file unchanged" "$(printf $template)" "$(<$ports_file)"
+suggest '' --default-yes
+assert_eq "end of input with --default-yes → file unchanged" "$(printf $template)" "$(<$ports_file)"
+suggest '\n'
+assert_eq "Enter → file unchanged" "$(printf $template)" "$(<$ports_file)"
+suggest '\n\n' --default-yes
+assert_eq "Enter twice with --default-yes → reserved, nothing published" "" "$(_agent_sandbox_port_entries "$proj")"
+n=$(grep -cE '^# (2[0-9]{4}):\1$' "$ports_file")
+assert_eq "  ten commented lines" 10 $n
+assert_has "  existing lines are kept" "$(<$ports_file)" "# comment"
+b=$(sed -nE 's/^# Host ports ([0-9]+)-.*/\1/p' "$ports_file")
+[[ $b == <20000-29990> && $b == *0 ]] && ok "  block in 20000-29999 ($b)" || bad "  block in 20000-29999" "$b"
+before=$(<$ports_file)
+out=$(print n | agent-sandbox-ports --suggest "$proj" 2>&1)
+assert_eq "reserved, publish declined → file unchanged" "$before" "$(<$ports_file)"
+assert_not_has "  no new block offered" "$out" "reserve $b"
+out=$(print y | agent-sandbox-ports --suggest "$proj" 2>&1)
+assert_eq "reserved, publish accepted → that port active" "$b:$b" "$(_agent_sandbox_port_entries "$proj")"
+assert_eq "  by uncommenting its line only" "$(print -r -- "$before" | sed "s/^# $b:$b\$/$b:$b/")" "$(<$ports_file)"
+before=$(<$ports_file)
+out=$(printf 'y\ny\n' | agent-sandbox-ports --suggest "$proj" 2>&1)
+assert_eq "ports already set → file unchanged" "$before" "$(<$ports_file)"
+suggest 'y\n'
+assert_eq "end of input at the publish question → not published" "" "$(_agent_sandbox_port_entries "$proj")"
+bindings '/claude-other|false|80/tcp|23456'
+suggest "23450\n$lp\nfoo\n23460\ny\n"
+assert_has "other block: a stopped container's port is refused" "$out" "23456 is used by container claude-other"
+assert_has "  a listening port is refused" "$out" "$lp is in use on this machine"
+assert_eq "  a free one is taken" "23460:23460" "$(_agent_sandbox_port_entries "$proj")"
+(
+  # 1000 blocks, all but 29990 used by one container: only that one may come up.
+  _agent_sandbox_port_bindings() { local i; for (( i = 20005; i < 29990; i += 10 )); do print "c|false|$i"; done }
+  for i in 1 2 3; do
+    printf $template > "$ports_file"
+    printf "y\ny\n" | agent-sandbox-ports --suggest "$proj" >/dev/null 2>&1
+    [[ $(_agent_sandbox_port_entries "$proj") == 29990:29990 ]] || exit 1
+  done
+  exit 0
+) && ok "used blocks are never suggested" || bad "used blocks are never suggested"
+reset_state image container running
+suggest 'y\ny\n'
+assert_has "published with an existing container → says it is not active" "$out" "NOT ACTIVE YET"
+assert_eq "  end of input → container kept" "" "$(actions)"
+suggest 'y\ny\ny\ny\n'
+assert_eq "  answer y → recreated" "rm run" "$(actions)"
+assert_has "    with the new port" "$(logline run)" "-p 127.0.0.1:2"
+reset_state ps_fail
+suggest 'n\n'
+assert_has "Docker unreachable → says it was not checked" "$out" "NOT checked"
+rm "$ports_file"; ln -s "$tmp/elsewhere" "$ports_file"
+print y | agent-sandbox-ports --suggest "$proj" >/dev/null 2>&1
+[[ ! -e $tmp/elsewhere ]] && ok "symlinked ports file is not written through" || bad "symlinked ports file is not written through"
+rm "$ports_file"
+functions[_agent_sandbox_port_answers]=$functions[_port_answers_real]
 rm -f "$proj/.devcontainer/agent-sandbox-ports"
 
 reset_state image container running iptables_drop has_tmux
@@ -452,7 +600,7 @@ reset_state image container running iptables_drop has_tmux
 out=$(print n | agent-sandbox-rebuild "$proj" 2>&1); rc=$?
 assert_eq "agent-sandbox-rebuild with changed .devcontainer and 'n' → aborted" 1 $rc
 assert_eq "  nothing built" "" "$(actions)"
-assert_has "  shows the diff against the last build" "$out" "+x"
+assert_has "  shows the diff against the last build" "$out" " +  x"
 assert_has "  names the file" "$out" "Dockerfile"
 reset_state image container running iptables_drop has_tmux
 out=$(print y | agent-sandbox-rebuild "$proj" 2>&1); rc=$?
@@ -728,6 +876,22 @@ reset_state image container running
 out=$(agent-sandbox-ports "$proj")
 assert_has "agent-sandbox-ports → docker port <name>" "$(logline port)" "port claude-my-proj"
 assert_has "  prints the mapping" "$out" "127.0.0.1:55000"
+
+print "diff rendering"
+mkdir -p "$tmp/d/old" "$tmp/d/new"
+print -l one two '-- sql' four > "$tmp/d/old/a"
+print -l one TWO four $'esc\e[2Khidden' > "$tmp/d/new/a"
+print fresh > "$tmp/d/new/b"
+out=$(diff -ruN "$tmp/d/old" "$tmp/d/new" | _agent_sandbox_render_diff "$tmp/d/new/" 2>/dev/null)
+assert_has "file header with counts" "$out" "━━━ a  +2 -2"
+assert_has "  new file marked and shown" "$out" "━━━ b  +1 -0  (new file)"
+assert_has "  its content" "$out" "    1  +  fresh"
+assert_has "added line has its new line number" "$out" "    2  +  TWO"
+assert_has "removed line starting with -- is content, not a header" "$out" "    3  -  -- sql"
+assert_has "escape sequences are neutralized" "$out" "esc?[2Khidden"
+assert_not_has "  no escape byte without a terminal" "$out" $'\e'
+awk_of() { sed -n '/^    function flush() {/,/^    END { flush() }/p' "$1" | sed 's/^\(    END { flush() }\).*/\1/' }
+[[ -n $(awk_of "$src") && $(awk_of "$src") == $(awk_of "$here/../sync-harness.sh") ]] && ok "same diff renderer in sync-harness.sh" || bad "same diff renderer in sync-harness.sh"
 
 print "sourcing"
 out=$(zsh -fc "

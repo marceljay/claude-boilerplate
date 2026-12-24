@@ -3,7 +3,7 @@
 # Pin the distro, not just the Node major. node:22 alone can silently move to a
 # newer Debian release and break the apt-get list below (package availability
 # differs between releases). Node 20 is end-of-life — do not stay on it.
-FROM node:22-bookworm
+FROM node:26-bookworm
 
 ARG TZ
 ENV TZ="$TZ"

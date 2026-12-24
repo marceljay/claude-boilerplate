@@ -531,7 +531,8 @@ package, with no human in the loop.
 
 - **Mitigation:** Sandbox path publishes only ports named in `agent-sandbox-ports`, on
   `127.0.0.1`, on the listed fixed or an ephemeral host port; the file is under the read-only
-  mount, so the agent cannot add ports. Nothing is published by default.
+  mount, so the agent cannot add ports. Nothing is published by default;
+  `--suggest` reserves ports as comments and asks separately before publishing one.
   Inbound to the container is limited to the gateway network. Outbound to that
   network is off unless `# allow-host-network` is set; on Linux the gateway is
   the host itself, so keep it off there unless the sibling containers really

@@ -1,7 +1,7 @@
 # agent-sandbox.zsh: run Claude Code in a per-project Docker container — plain Docker
 # from the host, no devcontainer CLI, no VS Code attach.
 #
-# AGENT_SANDBOX_VERSION=1.8.1
+# AGENT_SANDBOX_VERSION=1.8.2
 #
 # Source this from ~/.zshrc (`scripts/sync-harness.sh --install-shell` copies
 # it to ~/.config/zsh/agent-sandbox.zsh and prints the line). Keep the installed copy
@@ -33,9 +33,10 @@
 #                                     are kept)
 #   agent-sandbox-ports [dir]         host ports published for the container
 #   agent-sandbox-ports --suggest [dir]
-#                                     pick a free block of ten host ports and
-#                                     offer to write a fixed port to
-#                                     .devcontainer/agent-sandbox-ports
+#                                     reserve a free block of ten host ports
+#                                     (comments in .devcontainer/
+#                                     agent-sandbox-ports), then ask whether
+#                                     to publish the first one
 #   agent-sandbox-check [-q] [dir]    the host-side checks alone, no Docker:
 #                                     commondir redirect, unlisted nested
 #                                     repositories (exit 1), unfinished
@@ -335,18 +336,20 @@ _agent_sandbox_check_ports() {
   return 1
 }
 
-# `agent-sandbox-ports --suggest`: pick ten consecutive host ports for the
-# project and offer to write the first one, as a fixed port with the same
-# number inside and outside. $1 = dir, $2 = answer an empty line stands for
-# (y|n); end of input always means no.
+# `agent-sandbox-ports --suggest`, two separate questions: reserve ten
+# consecutive host ports for the project (written as comments, publishes
+# nothing), then publish the first one. Publishing lets the host's browser
+# open whatever the agent serves, so that question always defaults to No.
+# $1 = dir, $2 = what Enter means for the reservation (y|n); end of input
+# always means no. A block reserved earlier is reused.
 # Range 20000-29999: above the usual dev-server and database ports, below
 # the ports the OS hands out itself (Linux from 32768, macOS from 49152).
 _agent_sandbox_suggest_ports() {
   emulate -L zsh
-  local dir=$(_agent_sandbox_dir "$1") default=${2:-n} f entries bindings line reply
-  local base port p start try free checked=1 hint='[y/N/other port]'
+  local dir=$(_agent_sandbox_dir "$1") default=${2:-n} f entries bindings line reply text
+  local base="" p start try free checked=1 hint='[y/N/first port of another block]'
   local -A used
-  [[ $default == y ]] && hint='[Y/n/other port]'
+  [[ $default == y ]] && hint='[Y/n/first port of another block]'
   f=$dir/.devcontainer/agent-sandbox-ports
   if [[ ! -d $dir/.devcontainer ]]; then
     print -u2 "agent-sandbox: $dir has no .devcontainer"
@@ -362,6 +365,40 @@ _agent_sandbox_suggest_ports() {
     return 0
   fi
 
+  [[ -f $f ]] && line=$(grep -m1 -E '^# Host ports [0-9]+-[0-9]+ are reserved' "$f")
+  if [[ -n $line ]]; then
+    base=${${line#\# Host ports }%%-*}
+    print -u2 "agent-sandbox: host ports $base-$(( base + 9 )) are already reserved for this project, none published"
+  else
+    _agent_sandbox_reserve_ports || return
+    [[ -n $base ]] || return 0
+  fi
+
+  print -u2 "agent-sandbox: publishing makes the port reachable from this machine only (127.0.0.1), not the network;"
+  print -u2 "agent-sandbox: your browser can then open whatever the agent serves there."
+  print -nu2 "agent-sandbox: publish localhost:$base now? [y/N] "
+  read -r reply || reply=n
+  [[ -t 0 ]] || print -u2
+  if [[ $reply != [yY]* ]]; then
+    print "agent-sandbox: nothing published. To do it later, uncomment a line in $f or run --suggest again"
+    return 0
+  fi
+  text=$'\n'$(<"$f")$'\n'
+  local off=$'\n'"# $base:$base"$'\n' on=$'\n'"$base:$base"$'\n'
+  if [[ $text == *"$off"* ]]; then text=${text/"$off"/"$on"}; else text+=${on#$'\n'}; fi
+  text=${${text#$'\n'}%$'\n'}
+  print -r -- "$text" > "$f" || { print -u2 "agent-sandbox: cannot write $f"; return 1 }
+  print "agent-sandbox: $base:$base is now active in $f"
+  print "agent-sandbox: start the dev server on 0.0.0.0:$base in the container; it is at http://localhost:$base on this machine"
+  if docker container inspect "$(_agent_sandbox_name "$dir")" >/dev/null 2>&1; then
+    print "agent-sandbox: the existing container gets it with: agent-sandbox-recreate${1:+ ${(q-)1}}"
+  fi
+}
+
+# First question of --suggest. Uses the caller's locals (f, default, hint,
+# used, …) and leaves base set when a block was written, empty when declined.
+_agent_sandbox_reserve_ports() {
+  emulate -L zsh
   # Well-known ports inside the range: Syncthing, Vite HMR, Synergy,
   # Minecraft, RabbitMQ, CockroachDB, Redis Sentinel, Steam, MongoDB, RethinkDB.
   for p in 22000 24678 24800 25565 25672 26257 26379 27015 27017 27018 27019 28015; do used[$p]="a well-known service"; done
@@ -387,39 +424,31 @@ _agent_sandbox_suggest_ports() {
   else
     print -u2 "agent-sandbox: suggested host ports for this project: $base-$(( base + 9 )) (Docker is not reachable, so NOT checked against other containers)"
   fi
-  port=$base
   while true; do
-    print -nu2 "agent-sandbox: always publish the dev server on localhost:$port? $hint "
+    print -nu2 "agent-sandbox: reserve $base-$(( base + 9 ))? Written as comments, publishes nothing. $hint "
     read -r reply || reply=n
     [[ -t 0 ]] || print -u2
     case ${reply:-$default} in
       [yY]|[yY][eE][sS]) break ;;
-      [nN]|[nN][oO]) print "agent-sandbox: no port written"; return 0 ;;
-      <1024-65535>)
-        p=$(( 10#$reply ))
-        if [[ -n ${used[$p]} ]]; then print -u2 "agent-sandbox: $p is used by ${used[$p]}"
-        elif _agent_sandbox_port_answers $p; then print -u2 "agent-sandbox: $p is in use on this machine"
-        else port=$p; break
-        fi ;;
-      *) print -u2 "agent-sandbox: answer y, n or a port from 1024 to 65535" ;;
+      [nN]|[nN][oO]) print "agent-sandbox: no ports reserved"; base=""; return 0 ;;
+      <1024-65526>)
+        start=$(( 10#$reply )) free=1
+        for (( p = start; p < start + 10; p++ )); do
+          if [[ -n ${used[$p]} ]]; then print -u2 "agent-sandbox: $p is used by ${used[$p]}"; free=0; break
+          elif _agent_sandbox_port_answers $p; then print -u2 "agent-sandbox: $p is in use on this machine"; free=0; break
+          fi
+        done
+        (( free )) && { base=$start; break } ;;
+      *) print -u2 "agent-sandbox: answer y, n or a port from 1024 to 65526" ;;
     esac
   done
-
   {
     [[ -s $f ]] && print
-    if (( port == base )); then
-      print -r -- "# Host ports $base-$(( base + 9 )) are this project's, picked by agent-sandbox-ports --suggest."
-      print -r -- "$base:$base"
-      print -r -- "# $(( base + 1 )):$(( base + 1 ))"
-    else
-      print -r -- "$port:$port"
-    fi
+    print -r -- "# Host ports $base-$(( base + 9 )) are reserved for this project (agent-sandbox-ports --suggest)."
+    print -r -- "# Uncommenting a line publishes that port on 127.0.0.1 at the next agent-sandbox-recreate."
+    for (( p = base; p < base + 10; p++ )); do print -r -- "# $p:$p"; done
   } >> "$f" || { print -u2 "agent-sandbox: cannot write $f"; return 1 }
-  print "agent-sandbox: wrote $port:$port to $f"
-  print "agent-sandbox: start the dev server on 0.0.0.0:$port in the container; it is at http://localhost:$port on this machine"
-  if docker container inspect "$(_agent_sandbox_name "$dir")" >/dev/null 2>&1; then
-    print "agent-sandbox: the existing container gets it with: agent-sandbox-recreate${1:+ ${(q-)1}}"
-  fi
+  print "agent-sandbox: reserved $base-$(( base + 9 )) as comments in $f"
 }
 
 # Per-project host state, outside anything the agent can write.

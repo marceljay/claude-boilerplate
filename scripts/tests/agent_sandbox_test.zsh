@@ -437,24 +437,36 @@ suggest '' --default-yes
 assert_eq "end of input with --default-yes → file unchanged" "$(printf $template)" "$(<$ports_file)"
 suggest '\n'
 assert_eq "Enter → file unchanged" "$(printf $template)" "$(<$ports_file)"
-suggest '\n' --default-yes
-e=$(_agent_sandbox_port_entries "$proj")
-[[ $e == <20000-29990>:<20000-29990> && ${e%:*} == ${e#*:} && ${e%:*} == *0 ]] && ok "Enter with --default-yes → one fixed port in 20000-29999 ($e)" || bad "Enter with --default-yes" "$e"
+suggest '\n\n' --default-yes
+assert_eq "Enter twice with --default-yes → reserved, nothing published" "" "$(_agent_sandbox_port_entries "$proj")"
+n=$(grep -cE '^# (2[0-9]{4}):\1$' "$ports_file")
+assert_eq "  ten commented lines" 10 $n
 assert_has "  existing lines are kept" "$(<$ports_file)" "# comment"
+b=$(sed -nE 's/^# Host ports ([0-9]+)-.*/\1/p' "$ports_file")
+[[ $b == <20000-29990> && $b == *0 ]] && ok "  block in 20000-29999 ($b)" || bad "  block in 20000-29999" "$b"
 before=$(<$ports_file)
+out=$(print n | agent-sandbox-ports --suggest "$proj" 2>&1)
+assert_eq "reserved, publish declined → file unchanged" "$before" "$(<$ports_file)"
+assert_not_has "  no new block offered" "$out" "reserve $b"
 out=$(print y | agent-sandbox-ports --suggest "$proj" 2>&1)
+assert_eq "reserved, publish accepted → that port active" "$b:$b" "$(_agent_sandbox_port_entries "$proj")"
+assert_eq "  by uncommenting its line only" "$(print -r -- "$before" | sed "s/^# $b:$b\$/$b:$b/")" "$(<$ports_file)"
+before=$(<$ports_file)
+out=$(printf 'y\ny\n' | agent-sandbox-ports --suggest "$proj" 2>&1)
 assert_eq "ports already set → file unchanged" "$before" "$(<$ports_file)"
+suggest 'y\n'
+assert_eq "end of input at the publish question → not published" "" "$(_agent_sandbox_port_entries "$proj")"
 bindings '/claude-other|false|80/tcp|23456'
-suggest "23456\n$lp\nfoo\n23457\n"
-assert_has "other port: a stopped container's port is refused" "$out" "23456 is used by container claude-other"
+suggest "23450\n$lp\nfoo\n23460\ny\n"
+assert_has "other block: a stopped container's port is refused" "$out" "23456 is used by container claude-other"
 assert_has "  a listening port is refused" "$out" "$lp is in use on this machine"
-assert_eq "  a free one is written" "23457:23457" "$(_agent_sandbox_port_entries "$proj")"
+assert_eq "  a free one is taken" "23460:23460" "$(_agent_sandbox_port_entries "$proj")"
 (
   # 1000 blocks, all but 29990 used by one container: only that one may come up.
   _agent_sandbox_port_bindings() { local i; for (( i = 20005; i < 29990; i += 10 )); do print "c|false|$i"; done }
   for i in 1 2 3; do
     printf $template > "$ports_file"
-    print y | agent-sandbox-ports --suggest "$proj" >/dev/null 2>&1
+    printf "y\ny\n" | agent-sandbox-ports --suggest "$proj" >/dev/null 2>&1
     [[ $(_agent_sandbox_port_entries "$proj") == 29990:29990 ]] || exit 1
   done
   exit 0

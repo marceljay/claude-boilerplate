@@ -153,8 +153,8 @@ echo "  1. Run /init in Claude Code to scaffold README.md etc. for your stack."
 echo "  2. Add a LICENSE for your project."
 echo "  3. Dev container renamed to \"${PROJECT_NAME}\" — reopen/rebuild the"
 echo "     container so VS Code picks up the new name."
-echo "  4. Optional, on the host: 'agent-sandbox-ports --suggest' gives this project a"
-echo "     fixed dev-server port (before agent-sandbox-rebuild, so it applies there)."
+echo "  4. Optional, on the host: 'agent-sandbox-ports --suggest' reserves fixed"
+echo "     dev-server ports for this project (before agent-sandbox-rebuild, so it applies there)."
 echo "  5. Harness docs remain in .claude/README.md; dev-container docs in BOILERPLATE.md."
 
 # Self-remove: this script is one-shot boilerplate, not part of your project.

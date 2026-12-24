@@ -56,11 +56,12 @@
 #   - INSTALL and REPLACE ask for the container name up front (default: the
 #     directory name, or the old name in REPLACE) and write it into the
 #     copied devcontainer.json, so /init has nothing left to rename.
-#   - SUGGESTS a fixed host port when the target's agent-sandbox-ports lists
-#     none: a random free block of ten, checked against existing containers
-#     (`agent-sandbox-ports --suggest` in agent-sandbox.zsh). Enter accepts
-#     in INSTALL and REPLACE, declines in a refresh. Listed ports are never
-#     touched.
+#   - RESERVES host ports when the target's agent-sandbox-ports has none: a
+#     random free block of ten, checked against existing containers and
+#     written as comments (`agent-sandbox-ports --suggest` in
+#     agent-sandbox.zsh). Enter accepts in INSTALL and REPLACE, declines in
+#     a refresh. Publishing the first port is a second question, always
+#     default No. A target with listed or reserved ports is not asked.
 #   - Writes .claude/HARNESS_VERSION (`git describe` of this repo, e.g.
 #     v0.3.0-alpha-95-gab33011); the status line shows it.
 #   - Before syncing, lists the boilerplate commits since the version
@@ -451,6 +452,8 @@ install_shell() {
   elif cmp -s "$AGENT_ZSH_SRC" "$AGENT_ZSH_DEST"; then
     say "in sync" "$AGENT_ZSH_DEST (agent-sandbox.zsh ${version:-?})"
     offer_zshrc_line
+    say "note" "\`agent-sandbox --version\` shows what a shell has loaded; if older, open a new tab or run:"
+    echo "          source $AGENT_ZSH_DEST"
     return 0
   else
     file_header "$AGENT_ZSH_DEST" "$AGENT_ZSH_DEST" "$AGENT_ZSH_SRC"
@@ -1017,6 +1020,12 @@ fi
 # boilerplate's copies are the documented empty templates), so a target's
 # lists are never touched.
 COPY_IF_MISSING=".devcontainer/agent-sandbox-ports .devcontainer/agent-sandbox-nested-repos"
+# This checkout may have ports of its own; a new target gets the template
+# without them, or it would publish them without being asked.
+PORTS_TEMPLATE=$(mktemp)
+awk '/^# Host ports [0-9]+-[0-9]+ are / { exit } /^[ \t]*[^# \t]/ { next } { print }' \
+  "$SRC/.devcontainer/agent-sandbox-ports" 2>/dev/null > "$PORTS_TEMPLATE" || true
+chmod 644 "$PORTS_TEMPLATE"
 for f in $COPY_IF_MISSING; do
   [ -f "$SRC/$f" ] || continue
   # Pre-2026-11-16 name (agent-ports, agent-nested-repos): rename the target's
@@ -1034,19 +1043,22 @@ for f in $COPY_IF_MISSING; do
     fi
   fi
   if [ ! -f "$TARGET/$f" ]; then
-    add_file "$f" "$SRC/$f" "$TARGET/$f" "missing in the target (an empty template; never overwritten afterwards)"
+    from="$SRC/$f"
+    [ "$f" != .devcontainer/agent-sandbox-ports ] || from="$PORTS_TEMPLATE"
+    add_file "$f" "$from" "$TARGET/$f" "missing in the target (an empty template; never overwritten afterwards)"
   else
     say "kept" "$f (per-project)"
   fi
 done
+rm -f "$PORTS_TEMPLATE"
 
-# Offer a fixed host port while the target lists none. agent-sandbox.zsh has
+# Offer to reserve host ports while the target has none listed or reserved. agent-sandbox.zsh has
 # the logic (it knows how to ask Docker) and the prompt; this only calls it.
 # $@ = extra options. Never fails the sync.
 suggest_ports() {
   local f="$TARGET/.devcontainer/agent-sandbox-ports"
   [ -f "$f" ] && [ -f "$AGENT_ZSH_SRC" ] || return 0
-  ! grep -qE '^[[:space:]]*[^#[:space:]]' "$f" || return 0
+  ! grep -qE '^[[:space:]]*[^#[:space:]]|^# Host ports [0-9]+-[0-9]+ are reserved' "$f" || return 0
   if ! command -v zsh >/dev/null 2>&1; then
     say note "no zsh on PATH — no host port suggested; list ports in $f by hand"
     return 0

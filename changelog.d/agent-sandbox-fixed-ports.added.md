@@ -5,6 +5,7 @@
   running containers and other programs on the machine; a taken port stops
   the start and names the holder. Fixed pairs reach the container as
   `AGENT_SANDBOX_PORTS`, so `/dev` prints the real URL.
-  `agent-sandbox-ports --suggest` picks a random free block of ten ports in
-  20000-29999 and offers to write one; `sync-harness.sh` asks the same when
-  a project lists no ports. agent-sandbox.zsh 1.8.0.
+  `agent-sandbox-ports --suggest` reserves a random free block of ten ports
+  in 20000-29999 as comments and asks separately, default No, whether to
+  publish the first; `sync-harness.sh` asks the same when a project has no
+  ports listed or reserved.

@@ -404,7 +404,7 @@ flowchart TD
 | `agent-sandbox --version` | The `agent-sandbox.zsh` version this shell loaded and the file it came from; says when that file has changed since (open a new shell) and when the `git init` guard is inactive (e.g. an alias named `git`). |
 | `agent-sandbox-stop` | Stops the container; sign-in, memory and history live in volumes and survive. |
 | `agent-sandbox-ports` | Host ports published for the container (`docker port`). |
-| `agent-sandbox-ports --suggest` | Picks a free block of ten host ports and offers to write a fixed one to `.devcontainer/agent-sandbox-ports`. Does nothing when ports are already listed. |
+| `agent-sandbox-ports --suggest` | Reserves a free block of ten host ports as comments in `.devcontainer/agent-sandbox-ports`, then asks separately whether to publish the first one. Does nothing when ports are already listed. |
 | `git init` (guard) | Sourcing `agent-sandbox.zsh` wraps `git` in your host shell for one case only: `git init` in a folder that is already a repository asks first, because it rewrites `.git/config` and detaches a container's read-only mount of it. Everything else, and any `git` run without a terminal, passes straight through. Bypass once with `command git init`; turn off with `AGENT_SANDBOX_GIT_INIT_GUARD=0`. |
 | `agent-sandbox-check [-q]` | The host-side checks alone, without Docker and without attaching: `.git/commondir` redirect and unlisted nested repositories (exit 1), unfinished rebase (warning). Works from any subfolder of the project. `-q` prints only findings. |
 
@@ -503,8 +503,11 @@ per line, always on loopback only:
 
 `agent-sandbox-ports --suggest` picks a random free block of ten ports in
 20000-29999 for the project, skipping those of every existing container
-(stopped ones too), and offers to write the first as a fixed port.
-`sync-harness.sh` asks the same question. Use the same number inside and
+(stopped ones too), and asks two things: whether to reserve the block, which
+only writes commented-out lines, and whether to publish its first port
+(default No, because your browser can then open whatever the agent serves
+there). To publish later, uncomment a line or run it again.
+`sync-harness.sh` asks the same questions. Use the same number inside and
 outside and start the dev server on it (`vite --host 0.0.0.0 --port 24310
 --strictPort`), so the URL is identical on both sides. Apply a change with
 `agent-sandbox-recreate`.

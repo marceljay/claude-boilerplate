@@ -20,7 +20,9 @@ start.
   `"$BROWSER" http://localhost:<container port>` (VS Code resolves the
   forward), never `open`/`xdg-open`. No `$BROWSER` means the container was
   started by `scripts/agent-sandbox.zsh`: print the container port and `docker port
-  $AGENT_SANDBOX_CONTAINER_NAME <port>` for the user. On both paths `.devcontainer/`,
+  $AGENT_SANDBOX_CONTAINER_NAME <port>` for the user — except for a
+  `<host>:<container>` pair in `$AGENT_SANDBOX_PORTS`: that host port is
+  fixed, so state `http://localhost:<host>`. On both paths `.devcontainer/`,
   `.vscode/`, `.git/hooks` and `.git/config` are read-only (no `push -u`,
   `git config`, `git init`; `/init` hands those edits to the host). Details:
   `.claude/README.md` §7.

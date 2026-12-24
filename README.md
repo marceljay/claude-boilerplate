@@ -317,7 +317,7 @@ Dotted lines exist only on the "Reopen in Container" path.
 | `initialize.sh`     | Host-side step of VS Code's "Reopen in Container" (`initializeCommand`): refuses unless reopen is enabled on this host, refuses a redirected `.git/commondir`, creates the sources for the read-only mounts. Never runs git. |
 | `allowed-domains.txt` | The firewall allowlist, one domain per line. The per-project file: add your stack's hosts here.                                                                                                             |
 | `claude-harness.zsh` | Shell shortcuts (`cc`, `ccc`, `ccr`, `ccw`, `cc-help`) and history seeding; the prompt shows a timestamp per command.                                                                                         |
-| `agent-sandbox-ports`       | Container ports `scripts/agent-sandbox.zsh` publishes on the host (loopback only, ephemeral host port). Per-project; empty by default. Ignored by the VS Code path, which auto-forwards.                               |
+| `agent-sandbox-ports`       | Container ports `scripts/agent-sandbox.zsh` publishes on the host (loopback only; `<host>:<container>` for a fixed host port, a bare port for one Docker picks). Per-project; empty by default. Ignored by the VS Code path, which auto-forwards.                               |
 | `agent-sandbox-nested-repos` | Nested git repositories `scripts/agent-sandbox.zsh` accepts under the project (paths or globs). Per-project; empty by default. An unlisted one stops `agent-sandbox` from attaching.                                        |
 | `STACKS.md`         | Recipes for adding non-Node stacks (Python, Go, Rust, Java, Ruby): toolchain install + exact firewall domains + a verification step. The container ships Node-only until one is applied.                       |
 
@@ -404,6 +404,7 @@ flowchart TD
 | `agent-sandbox --version` | The `agent-sandbox.zsh` version this shell loaded and the file it came from; says when that file has changed since (open a new shell) and when the `git init` guard is inactive (e.g. an alias named `git`). |
 | `agent-sandbox-stop` | Stops the container; sign-in, memory and history live in volumes and survive. |
 | `agent-sandbox-ports` | Host ports published for the container (`docker port`). |
+| `agent-sandbox-ports --suggest` | Picks a free block of ten host ports and offers to write a fixed one to `.devcontainer/agent-sandbox-ports`. Does nothing when ports are already listed. |
 | `git init` (guard) | Sourcing `agent-sandbox.zsh` wraps `git` in your host shell for one case only: `git init` in a folder that is already a repository asks first, because it rewrites `.git/config` and detaches a container's read-only mount of it. Everything else, and any `git` run without a terminal, passes straight through. Bypass once with `command git init`; turn off with `AGENT_SANDBOX_GIT_INIT_GUARD=0`. |
 | `agent-sandbox-check [-q]` | The host-side checks alone, without Docker and without attaching: `.git/commondir` redirect and unlisted nested repositories (exit 1), unfinished rebase (warning). Works from any subfolder of the project. `-q` prints only findings. |
 
@@ -492,10 +493,30 @@ you run inside it on the host. Listing one means you trust it; see
 [3.7](#37-auditing-another-repository).
 
 **Ports and browser.** Ports are published only if listed in
-[`.devcontainer/agent-sandbox-ports`](.devcontainer/agent-sandbox-ports) (one
-per line, loopback, ephemeral host port, so several projects never collide).
-There is no `$BROWSER`: `/dev` prints the container port and the `docker
-port` command that shows the host side.
+[`.devcontainer/agent-sandbox-ports`](.devcontainer/agent-sandbox-ports), one
+per line, always on loopback only:
+
+| Line | Host port |
+| --- | --- |
+| `24310:24310` (`<host>:<container>`) | Fixed: always `http://localhost:24310`. If the port is taken, `agent-sandbox` says by what and does not start; it never moves to another port. |
+| `5173` | Docker picks a free one at each start; `agent-sandbox-ports` shows it. |
+
+`agent-sandbox-ports --suggest` picks a random free block of ten ports in
+20000-29999 for the project, skipping those of every existing container
+(stopped ones too), and offers to write the first as a fixed port.
+`sync-harness.sh` asks the same question. Use the same number inside and
+outside and start the dev server on it (`vite --host 0.0.0.0 --port 24310
+--strictPort`), so the URL is identical on both sides. Apply a change with
+`agent-sandbox-recreate`.
+
+There is no `$BROWSER`: `/dev` prints the `http://localhost:<port>` URL for a
+fixed port (the container knows its fixed pairs from `AGENT_SANDBOX_PORTS`),
+otherwise the `docker port` command that shows the host side.
+
+VS Code does not read this file. For a fixed port there, add to
+`devcontainer.json`: `"forwardPorts": [24310]` and `"portsAttributes":
+{ "24310": { "requireLocalPort": true } }`; with `requireLocalPort` VS Code
+reports a taken port instead of forwarding another one.
 
 **Git identity.** Author and committer come from your host's global git
 config as environment variables, which win over a per-repo `user.email`.
@@ -521,7 +542,7 @@ extension is not involved. What that means in daily use:
 - **No automatic port forwarding.** List the ports in
   `.devcontainer/agent-sandbox-ports`; `agent-sandbox-ports` shows the host
   side.
-- **No `$BROWSER`.** `/dev` prints the container port and the `docker port`
+- **No `$BROWSER`.** `/dev` prints the URL (fixed port) or the `docker port`
   command instead of opening a browser.
 - **No marketplace extensions**, and only name and email from your
   `.gitconfig`.

@@ -530,7 +530,7 @@ package, with no human in the loop.
   exploit a browser bug.
 
 - **Mitigation:** Sandbox path publishes only ports named in `agent-sandbox-ports`, on
-  `127.0.0.1`, with an ephemeral host port; the file is under the read-only
+  `127.0.0.1`, on the listed fixed or an ephemeral host port; the file is under the read-only
   mount, so the agent cannot add ports. Nothing is published by default.
   Inbound to the container is limited to the gateway network. Outbound to that
   network is off unless `# allow-host-network` is set; on Linux the gateway is
@@ -794,7 +794,7 @@ channels at the bottom.
 | SSH agent, keychain helper, `code` IPC | absent | present; `remoteEnv` only hides them | 5, 6 |
 | `$BROWSER` opens host URLs | absent | present | 5 |
 | `.gitconfig` | name and email only | whole file plus credential proxy | 6 |
-| Published ports | `agent-sandbox-ports` list, loopback, ephemeral | every opened port, auto-forwarded | 7 |
+| Published ports | `agent-sandbox-ports` list, loopback, fixed or ephemeral | every opened port, auto-forwarded | 7 |
 | Terminal escape sequences | tmux defaults off clipboard and passthrough; `tmux set-buffer -w` and `refresh-client -l` still reach the terminal, so its clipboard permission decides | VS Code terminal, its own handling | 8 |
 | GitHub-wide egress | open | open | 9 |
 | DNS tunnelling via the resolver | open, narrowed to configured resolvers | same | 9 |

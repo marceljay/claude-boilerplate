@@ -66,6 +66,9 @@ recorded default port (see step 1a), falling back to stack detection.
      the editor auto-forwards the container port to whatever host port is open
      (which may differ), so parallel containers don't collide. **You cannot
      read that host port from inside the container**, so never state one.
+     Exception: `$AGENT_SANDBOX_PORTS` lists fixed `<host>:<container>` pairs.
+     When it is set, start the server on one of those container ports (e.g.
+     `--port 24310 --strictPort`), not the framework's default.
    - **On the host:** open a new terminal window/tab running the dev command so
      it stays up independently (PowerShell: `Start-Process powershell
 -ArgumentList '-NoExit','-Command','cd \"PROJECT_PATH\"; DEV_COMMAND'`).
@@ -81,13 +84,15 @@ recorded default port (see step 1a), falling back to stack detection.
      it as "container port 3000, opened via VS Code; the host port is in the
      Ports panel". **If `$BROWSER` is unset** you are most likely under
      `scripts/agent-sandbox.zsh` (plain Docker, no editor): there is no forward to
-     resolve and nothing here can open a browser. Print the container port
+     resolve and nothing here can open a browser. If the container port is in
+     `$AGENT_SANDBOX_PORTS` (`<host>:<container>` pairs), the host port is
+     fixed: print `http://localhost:<host>`. Otherwise print the container port
      and the exact host-side command that shows where it landed —
      `docker port $AGENT_SANDBOX_CONTAINER_NAME <port>` when that variable is set
      (agent-sandbox.zsh sets it to the container name), otherwise the generic
      `docker port <container> <port>` — and note that a port is only
-     published if it is listed in `.devcontainer/agent-sandbox-ports` (one port per
-     line; the user edits that file on the host, then `agent-sandbox-recreate`). If
+     published if it is listed in `.devcontainer/agent-sandbox-ports` (one per line,
+     `<host>:<container>` for a fixed host port; the user edits that file on the host, then `agent-sandbox-recreate`). If
      `docker port` shows nothing, that is the fix. Don't run
      `open`/`xdg-open` — there is no browser here.
    - **On the host:** you may open it — `open` (macOS) / `xdg-open` (Linux) /
@@ -95,7 +100,8 @@ recorded default port (see step 1a), falling back to stack detection.
 
 5. Confirm to the user: server is running in the background / a new terminal,
    how to reach it (container port + "opened via VS Code" in the container;
-   container port + the `docker port` command under agent-sandbox.zsh;
+   under agent-sandbox.zsh the fixed URL, or container port + the `docker port`
+   command;
    `http://localhost:PORT` on the host), and that this chat stays available.
 
 Keep the chat unblocked. Never run the dev server in the foreground of this session.

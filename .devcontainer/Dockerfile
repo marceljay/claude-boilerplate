@@ -154,8 +154,8 @@ ENV VISUAL=nano
 # after the clone, before anything sources it. Oh My Zsh's own updater is
 # off (the zstyle line): it would `git pull` master on a prompt every 13
 # days. Updates arrive as Renovate PRs that bump the commits below.
-ARG ZSH_IN_DOCKER_VERSION=1.2.0
-ARG ZSH_IN_DOCKER_SHA256=f74e5b08c295b6c3886654bb63c688e5ea16c58a4209435c4ddbab2c42fe9b41
+ARG ZSH_IN_DOCKER_VERSION=1.2.1
+ARG ZSH_IN_DOCKER_SHA256=0cf15b6f9c63a8103eb33bad87dc4b43fed0e0ad5884dff90f943ee1e868796e
 ARG OH_MY_ZSH_COMMIT=2dee1cb94f5221de0bc13f4f3fa3680d58207f9e
 ARG POWERLEVEL10K_COMMIT=50a35cc8d9f1488d18fb8aea6cddcfc31189cc9f
 RUN pin_clone() { \

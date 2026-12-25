@@ -93,7 +93,7 @@ WORKDIR /workspace
 # recomputing both hashes from the release assets (sha256sum on the .debs) —
 # the build fails loudly until you do, which is the point. No `sudo` here —
 # this layer already runs as root.
-ARG GIT_DELTA_VERSION=0.24.0
+ARG GIT_DELTA_VERSION=0.25.0
 ARG GIT_DELTA_SHA256_ARM64=9b7d59a9ef1863e643738bb52b3146cd8beada42a1c8d159b0490a51b08cec9a
 ARG GIT_DELTA_SHA256_AMD64=3969aca3c32a647048874eda0bf24cce8ef48674d30f60cc4d2feeabbfa53b46
 RUN ARCH=$(dpkg --print-architecture) && \
